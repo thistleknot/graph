@@ -14,4 +14,9 @@ root. The rendered entry page is ``docs/diagrams/age-architecture.html``.
 .. toctree::
    :maxdepth: 2
 
+   chunk-graph
+   section-map-enrichment
+   lexical-index
+   question-answering
+   global-aggregate
    age-architecture

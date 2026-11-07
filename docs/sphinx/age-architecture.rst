@@ -111,7 +111,7 @@ workflow diagram from the same records.
    The API forwards the selected model to the answer pipeline after retrieval.
 
 .. needflow:: Build and retrieval handoffs
-   :filter: is_need
+   :filter: id in ("C_MARKDOWN", "C_SECTION_CORPUS", "C_FEATURES", "C_GRAPH_MAP", "C_SECTION_STORE", "C_SECTION_DB", "C_AGE_GRAPH", "C_RELEASE", "C_OWUI_FILTER", "C_GRAPH_API", "C_BM25_DB", "C_BM25_BUILDER", "C_MODEL")
    :link_types: feeds, produces, persists, writes_to, requests, reads, queries, returns_neighbors, calls_model, returns_response
    :show_link_names:
    :direction: right
