@@ -14,6 +14,8 @@ root. The rendered entry page is ``docs/diagrams/age-architecture.html``.
 .. toctree::
    :maxdepth: 2
 
+   requirements
+   uml-class-view
    chunk-graph
    section-map-enrichment
    lexical-index

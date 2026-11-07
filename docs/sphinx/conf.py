@@ -12,20 +12,31 @@ R1 The docs environment SHALL install the pinned Sphinx and Sphinx-Needs version
 R2 Component IDs and flows SHALL match the source-backed architecture page.
 R3 WHEN Graphviz is installed, THEN a Sphinx HTML build SHALL render both diagrams; WHERE `dot` is absent from PATH, the local Graphviz install path is used when present.
 
-CLOSED: PlantUML is not used because Graphviz is already available in the authoring environment and Sphinx's built-in Graphviz extension renders both required views without a PlantUML service or jar.
+SUPERSEDED 2026-11-07: PlantUML is used. Sphinx-Needs `needuml` renders UML through sphinxcontrib-plantuml, which needs Java and the PlantUML jar (1.2026.9, at PLANTUML_JAR or the default path in conf.py). The earlier CLOSED decision (Graphviz only) is withdrawn because needuml cannot run without PlantUML.
 
 Preconditions: Sphinx, Sphinx-Needs, and Graphviz are installed. Failure modes: missing Sphinx extensions, Graphviz executable, or invalid need links stop the documentation build.
 """
 from pathlib import Path
+import os
 import shutil
 
 project = "ChunkGraph AGE Architecture"
 root_doc = "index"
-extensions = ["sphinx_needs", "sphinx.ext.graphviz"]
+extensions = ["sphinx_needs", "sphinx.ext.graphviz", "sphinxcontrib.plantuml"]
+PLANTUML_JAR = os.environ.get("PLANTUML_JAR", r"C:\Users\user\bin\plantuml.jar")
+plantuml = f'java -jar "{PLANTUML_JAR}"'
+plantuml_output_format = "svg"
 exclude_patterns = ["_build"]
 html_theme = "alabaster"
 
 needs_types = [
+    {
+        "directive": "req",
+        "title": "Requirement",
+        "prefix": "REQ_",
+        "color": "#fde68a",
+        "style": "node",
+    },
     {
         "directive": "comp",
         "title": "Component",
