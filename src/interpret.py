@@ -7,6 +7,7 @@
 
 EARS guards
 I22 A caller-supplied OpenRouter model may override the configured default for bounded batch classification; provider identity reports the selected model.
+I23 WHERE a caller supplies `response_format`, OpenRouter SHALL send that value unchanged; otherwise it SHALL retain the JSON-object response format.
 
 CLOSED
 - JSON-mode transport reuses stdlib urllib; a second HTTP transport is not introduced.
@@ -512,7 +513,8 @@ def check(parsed: dict, shown: list[int]) -> dict:
 
 def _via_openrouter(system: str, user: str, timeout: float,
                     retries: int = ATTEMPTS, images: list[bytes] | None = None,
-                    max_tokens: int | None = None, model: str | None = None) -> tuple[str, str]:
+                    max_tokens: int | None = None, model: str | None = None,
+                    response_format: dict | None = None) -> tuple[str, str]:
     """Send one JSON-mode completion using the shared OpenRouter transport.
 
     Same shape as rl_V2/src/build_pools_r3.py::_openrouter_chat, which runs
@@ -530,6 +532,7 @@ def _via_openrouter(system: str, user: str, timeout: float,
         images: Optional PNG payloads.
         max_tokens: Optional completion cap.
         model: Optional OpenRouter model override.
+        response_format: Optional OpenRouter response-format object; defaults to JSON object mode.
     Returns:
         Response content and provider/model identity.
     Raises:
@@ -559,7 +562,7 @@ def _via_openrouter(system: str, user: str, timeout: float,
                "max_tokens": max_tokens or MAX_TOKENS,
                "reasoning": {"enabled": False},                        # I5
                "provider": {"sort": "throughput"},        # measured 62 s vs ~20 s across providers
-               "response_format": {"type": "json_object"},
+               "response_format": response_format or {"type": "json_object"},
                "messages": [{"role": "system", "content": system},
                             {"role": "user", "content": content}]}
     last = None

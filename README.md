@@ -19,7 +19,7 @@ they sit above.
 ```
 src/            every Python module, flat (modules import each other by bare name; tests and scripts put src/ on the path)
 tests/          pytest suite; pytest.ini sets pythonpath = src
-docs/           notes and reference: section_map/ (example PNG + markdown), cookbook/ (query snippets), trigram/, psql_graph.md, plan.md, chunking.md
+docs/           notes and reference: section_map/ (example PNG + markdown), cookbook/ (query snippets), trigram/, sphinx/ (AGE architecture), psql_graph.md, plan.md, chunking.md
 sql/            Postgres init migration, mounted by docker-compose.yml
 .spec/          steering and specs (the module docstrings carry the guards)
 playbook.md     task ledger
@@ -88,10 +88,15 @@ and answer synthesis remain in their existing relational/API path. `graph_backen
 AGE must be selected explicitly and reports the backend actually used. A missing or mismatched AGE graph
 returns an error rather than silently switching back to SQL.
 
-`src/owui_filter.py` remains the SQL-path reference and calls `/agent`; it does not query JSONB itself.
-`src/owui_filter_age.py` is the separate opt-in Function and requires the API to confirm `graph_backend=age`.
-The JSONB fields in the general ChunkGraph schema remain for their current term and metadata consumers;
-this retrieval change does not convert arbitrary payload fields into graph relationships.
+The build-time and request-time component flow is rendered in the
+[Sphinx-Needs AGE architecture view](docs/diagrams/age-architecture.html).
+
+`src/owui_filter.py` is the active unified `raxiv_graphrag` Function. It defaults to AGE, keeps SQL selectable,
+and verifies that the API used the selected backend. When enabled, the Function sends a request-specific UMAP
+panel with the user's question, retrieved sections, accepted global communities, and live global summary to
+final synthesis, then embeds that exact PNG above the unchanged three example panels. The map adds context;
+source claims still come from retrieved sections. Set `include_community_map=false` for text-only models. The JSONB fields
+in the general ChunkGraph schema remain for their current term and metadata consumers.
 
 ### What the map looks like
 
@@ -122,7 +127,7 @@ word pairs whose share inside it is most over-represented against the whole corp
 
 ### How entities and entity edges are decided
 
-Entities are derived from the text by information theory, with no tagger, no NER and no pretrained model
+The existing entity layer is derived from the text by information theory, with no tagger, no NER and no pretrained model
 (`entity_derive.py`, guards AE1 to AE15):
 
 1. Candidates are n-grams of up to 4 tokens inside one sentence, never across math, a citation or a table cell.
@@ -137,7 +142,6 @@ Entities are derived from the text by information theory, with no tagger, no NER
 Entity edges (`sect_entity_edge`, `kind = 'co_mention'`) join two entities that occur together in at least 5 sections, both
 in at most 2,000 sections, kept only when NPMI = ln(p_ab / (p_a p_b)) / -ln(p_ab) is positive. The `kind` column keeps this
 evidence apart from vector edges: entities are never nodes of `sect_edge`, and an entity vector is never an edge.
-`rel:<class>` (DIRT-style relation edges) is reserved and not built.
 
 Entities per community on a card are chosen by Dunning G2 against the corpus; the entities shown for a question's subgraph
 are ranked by sections x ln(N / df), with hubs over 2,000 sections out and subset or superset names merged.
@@ -292,6 +296,9 @@ reachable from the Open WebUI server at `192.168.3.18`. `api_key` forwards a bea
 protected by a reverse proxy.
 
 The filter shows **Searching arXiv graph…**, then the retrieved evidence/paper counts or an explicit error.
+  Its `graph_backend` Valve defaults to `age`, with `sql` available as an explicit option; `include_community_map`
+  defaults to true. The API generates one query-specific image token per request, serves that exact PNG to Open WebUI,
+  and includes the same image only in final multimodal synthesis when requested.
 An active Function attached to a model is available for selection; that alone does not prove it ran for a chat.
 Check for the retrieval status and **Retrieved graph evidence** before treating an answer as corpus-grounded.
 In direct chat API requests, include `"filter_ids": ["raxiv_graphrag"]`; in the UI, enable **raxiv graphrag** under
@@ -301,7 +308,7 @@ retrieval status nor injected evidence; the same query with the Function explici
 The graph API's separate `AgentRequest.timeout_seconds` defaults to 180 seconds (range 5–480), shared across
 history resolution, community summaries, agent actions, and final synthesis. Internal OpenRouter task calls disable
 optional reasoning and reject empty or unfinished output; each network wait is capped at 60 seconds or the remaining
-budget. Final pipeline synthesis allows 2048 completion tokens; action and summary calls retain 1024. Pipeline
+budget. Final pipeline synthesis allows 4096 completion tokens; action and summary calls retain 1024. Pipeline
 synthesis compares methods on source-defined criteria and checks a canonical-paper inventory for additional approaches
 outside the principal comparison table. Instructions preserve parameter-changing extensions,
 attribute recommendations/proposals, and mark unsupported table values as not reported. These instructions guide

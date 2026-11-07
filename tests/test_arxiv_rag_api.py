@@ -3,6 +3,8 @@
 | WARM | Verify API startup warms the build, dense encoder, and cross-encoder. | [mandatory] | T4 |
 | SEARCH | Pin hybrid whole-section retrieval and reference filtering. | [mandatory] | T1 |
 | AGENT | Verify selected-model forwarding and separate text-bearing evidence records. | [mandatory] | T2 |
+| MAP | Verify optional visual synthesis, local-image failure, and served PNG bytes. | [mandatory] | T7 |
+| MAP | Verify optional image synthesis handoff, explicit status, and image endpoint bytes. | [mandatory] | T7 |
 | AGGREGATE | Verify restart recovery reuses committed provider responses through the API. | [mandatory] | T6 |
 | HEALTH | Verify live build changes and health metadata. | [mandatory] | T3 |
 | BOUND | Verify model failures return explicit HTTP errors and close both connections. | [mandatory] | T5 |
@@ -17,6 +19,8 @@ T3 Health reports the active build; replacing it is picked up on the next reques
 T4 Startup verifies the live build and runs both local retrieval models before readiness.
 T5 Budget exhaustion returns 504; empty and unfinished model output returns 502.
 T6 A restarted API recovers an incomplete job, resumes it within its original budget, and does not repeat committed calls.
+T7 Map requests fail before retrieval when the image is absent, forward the local path only when enabled, and serve the exact PNG bytes; the API default remains text-only.
+T7 Map requests require the local file, pass its path only to agent final synthesis, and expose the same PNG bytes to Open WebUI; default API requests remain text-only.
 
 Run:  pytest tests/test_arxiv_rag_api.py -v
 Preconditions: test PostgreSQL is available. Failure modes: schema, query, agent, or warmup contract drift fails here.
@@ -58,9 +62,22 @@ P2 = "## Sparse retrieval\n\n" + "\n\n".join("beta sparse vector index query ran
 
 def test_agent_request_keeps_sql_default_and_accepts_age_backend():
     assert api.AgentRequest(question="graph query").graph_backend == "sql"
+    assert api.AgentRequest(question="graph query").include_community_map is False
     assert api.AgentRequest(question="graph query", graph_backend="age").graph_backend == "age"
     with pytest.raises(ValueError):
         api.AgentRequest(question="graph query", graph_backend="missing")
+
+
+def test_agent_response_variants_discriminate_retrieval_from_aggregate_receipts():
+    retrieval = api.AgentRetrievalResponse(
+        answer_kind="retrieval", final="answer", build=1, graph_backend="age",
+        sections={}, evidence=[],
+    )
+    aggregate = api.AgentAggregateAccepted(
+        answer_kind="aggregate_job", aggregate_job={"job_id": "job-1"}, question="count?",
+    )
+    assert retrieval.answer_kind == "retrieval" and retrieval.graph_backend == "age"
+    assert aggregate.answer_kind == "aggregate_job" and "graph_backend" not in aggregate.model_dump()
 
 
 def fake_query(text: str) -> np.ndarray:
@@ -383,29 +400,39 @@ def test_openwebui_can_read_the_surface_from_openapi(client):
 
 
 @pytest.mark.parametrize("backend", ["sql", "age"])
-def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(client, monkeypatch, backend):
+def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(monkeypatch, tmp_path, backend):
     import section_graphrag as graph
     import section_store as store
     import summarize_clusters
+    from fastapi.testclient import TestClient
 
     calls = {}
+    map_path = tmp_path / "map.png"
+    map_path.write_bytes(b"\x89PNG\r\n\x1a\nmap")
+    monkeypatch.setattr(api, "COMMUNITY_MAP_PATH", map_path)
 
     class FakeConnection:
+        def execute(self, *_args, **_kwargs):
+            return self
         def close(self):
             calls["closed"] = calls.get("closed", 0) + 1
 
     class FakeGraph:
-        def __init__(self, conn, tag, bm25_conn=None, graph_backend="sql"):
+        def __init__(self, conn, tag, bm25_conn=None, graph_backend="sql",
+                     graph_build_id=None, chunk_build_id=None):
             self.conn, self.build = conn, 91
             calls["tag"] = tag
             calls["bm25_conn"] = bm25_conn is not None
             calls["graph_backend"] = graph_backend
+            calls["graph_build_id"] = graph_build_id
+            calls["chunk_build_id"] = chunk_build_id
 
     def fake_agent(sg, question, **kwargs):
         calls["question"] = question
         calls["model"] = kwargs["model"]
         calls["agent_model"] = kwargs["agent_model"]
         calls["deadline"] = kwargs["deadline"]
+        calls["community_map_image"] = kwargs["community_map_image"]
         return {
             "question": question,
             "seeds": [42],
@@ -424,6 +451,7 @@ def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(client
         }
 
     monkeypatch.setattr(api.ss, "connect", lambda *args, **kwargs: FakeConnection())
+    monkeypatch.setattr(store, "serving_release", lambda *_args: (91, "arxiv_sect_bpe", 7))
     monkeypatch.setattr(graph, "SectionGraph", FakeGraph)
     monkeypatch.setattr(graph, "agent_answer", fake_agent)
     monkeypatch.setattr(summarize_clusters, "chat", lambda model, prompt, **kwargs: (
@@ -442,12 +470,14 @@ def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(client
         7: {"community": 7, "title": "Graph retrieval", "size": 1, "summary": "draft"}
     })
 
-    response = client.post("/agent", json={
-        "question": "What about that?",
-        "model": "openrouter/google/test",
-        "history": [{"role": "user", "content": "Earlier graph question"}],
-        "graph_backend": backend,
-    })
+    with TestClient(api.create_app(warm_start=False, aggregate_jobs_path=tmp_path / "jobs.sqlite")) as client:
+        response = client.post("/agent", json={
+            "question": "What about that?",
+            "model": "openrouter/google/test",
+            "history": [{"role": "user", "content": "Earlier graph question"}],
+            "graph_backend": backend,
+            "include_community_map": True,
+        })
     assert response.status_code == 200
     body = response.json()
     assert body["question"] == "standalone graph question"
@@ -460,6 +490,10 @@ def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(client
     assert "text" not in body["sections"]["43"]
     assert body["communities"]["7"]["title"] == "Graph retrieval"
     assert body["graph_backend"] == backend and calls["graph_backend"] == backend
+    assert calls["graph_build_id"] == 91 and calls["chunk_build_id"] == 7
+    assert body["answer_kind"] == "retrieval"
+    assert body["community_map_available"] is True and body["community_map_included"] is True
+    assert calls["community_map_image"] == str(map_path)
     assert "read" not in body["agent"]
     assert calls["tag"] == "xpa" and calls["model"] == calls["agent_model"] == "google/test"
     assert calls["question"] == body["question"] and calls["rewrite_model"] == "google/test"
@@ -468,22 +502,52 @@ def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(client
     assert calls["deadline"] == calls["rewrite_deadline"]
 
 
-def test_agent_age_missing_graph_fails_without_sql_fallback(client, monkeypatch):
+def test_community_map_route_returns_the_configured_png(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    map_path = tmp_path / "community-map.png"
+    payload = b"\x89PNG\r\n\x1a\nmap"
+    map_path.write_bytes(payload)
+    monkeypatch.setattr(api, "COMMUNITY_MAP_PATH", map_path)
+    with TestClient(api.create_app(warm_start=False)) as client:
+        response = client.get("/community-map.png")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == payload
+
+
+def test_agent_map_request_fails_before_retrieval_when_image_is_missing(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(api, "COMMUNITY_MAP_PATH", tmp_path / "missing.png")
+    with TestClient(api.create_app(warm_start=False)) as client:
+        response = client.post("/agent", json={"question": "map context", "include_community_map": True})
+    assert response.status_code == 503
+    assert "community map image is unavailable" in response.json()["detail"]
+
+
+def test_agent_age_missing_graph_fails_without_sql_fallback(monkeypatch, tmp_path):
     import section_graphrag as graph
+    import section_store as store
+    from fastapi.testclient import TestClient
 
     closed = []
 
     class Connection:
+        def execute(self, *_args, **_kwargs):
+            return self
         def close(self):
             closed.append(True)
 
-    def unavailable(conn, tag, bm25_conn=None, graph_backend="sql"):
+    def unavailable(conn, tag, bm25_conn=None, graph_backend="sql", **_release_ids):
         assert graph_backend == "age"
         raise RuntimeError("AGE graph arxiv_section_91 is missing")
 
     monkeypatch.setattr(api.ss, "connect", lambda *args, **kwargs: Connection())
+    monkeypatch.setattr(store, "serving_release", lambda *_args: (91, "arxiv_sect_bpe", 7))
     monkeypatch.setattr(graph, "SectionGraph", unavailable)
-    response = client.post("/agent", json={"question": "graph query", "graph_backend": "age"})
+    with TestClient(api.create_app(warm_start=False, aggregate_jobs_path=tmp_path / "jobs.sqlite")) as client:
+        response = client.post("/agent", json={"question": "graph query", "graph_backend": "age"})
 
     assert response.status_code == 503
     assert "AGE graph arxiv_section_91 is missing" in response.json()["detail"]
@@ -498,10 +562,13 @@ def test_agent_age_missing_graph_fails_without_sql_fallback(client, monkeypatch)
 def test_agent_reports_model_failure_and_closes_both_connections(monkeypatch, failure, status, detail):
     """A4. Guarantee: upstream failures stay explicit and close request resources."""
     import section_graphrag as graph
+    import section_store as store
     from fastapi.testclient import TestClient
     closed, deadlines = [], []
 
     class Connection:
+        def execute(self, *_args, **_kwargs):
+            return self
         def close(self):
             closed.append(True)
 
@@ -510,6 +577,7 @@ def test_agent_reports_model_failure_and_closes_both_connections(monkeypatch, fa
         raise failure
 
     monkeypatch.setattr(api.ss, "connect", lambda *a, **kw: Connection())
+    monkeypatch.setattr(store, "serving_release", lambda *_args: (91, "arxiv_sect_bpe", 7))
     monkeypatch.setattr(graph, "SectionGraph", lambda *a, **kw: object())
     monkeypatch.setattr(graph, "agent_answer", fail)
     with TestClient(api.create_app(warm_start=False)) as client:

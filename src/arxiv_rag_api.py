@@ -10,7 +10,9 @@
 | EXPAND | Rebuild each hit from eligible BM25 chunks and preserve its whole-section response. | [mandatory] | Q3, Q10 |
 | ANNOTATE | Add community, URL, and version metadata. | [mandatory] | Q3 |
 | AGENT | `POST /agent` returns the agent answer separately from text-bearing evidence records. | [contract] | A1, A2 |
+| MAP | Render a request-specific UMAP and serve the exact PNG used by final synthesis. | [optional] | Q21-Q30 |
 | AGGREGATE JOB | Submit, inspect, and resume bounded global semantic tallies. | [opt] | A5 |
+| RELEASE | Resolve one published graph/BM25 build pair for each retrieval request. | [contract] | A6 |
 | BOUND | Share a configurable deadline across internal model calls and retries. | [contract] | A4 |
 
 Q1 A query is weighted with the live build's own vocabulary and idf. A term the build never saw carries no
@@ -48,13 +50,26 @@ Q14 `POST /aggregate/{job_id}/resume` reuses committed responses and unchanged b
 Q15 Aggregate work runs with a bounded worker pool and uses the existing tally SQLite database for durable job state.
 Q16 `/agent` keeps retrieval as its default; `answer_kind=auto` routes only recognizable corpus-wide count questions to a bounded semantic tally job.
 Q17 The optional aggregate job SQLite path configures both job state and semantic label checkpoints; default storage is the shared `.tmp/global_aggregate_tally.sqlite` file.
+Q18 Retrieval endpoints resolve the graph database's `sect_serving_release` and pass explicit graph and BM25 build IDs; they never independently pick local live builds.
+Q19 Request-scoped PostgreSQL `statement_timeout` is capped at 300 seconds and the remaining request budget; the monotonic deadline remains authoritative across stages.
+Q20 `/agent` returns one of two explicit response variants: retrieval evidence or an aggregate-job receipt. The Open WebUI Filter validates the variant before handling it.
+Q21 When `include_community_map` is true for a retrieval request, the system shall require the local three-example base map.
+Q22 When `include_community_map` is false, the system shall not create a request-specific community map.
+Q23 When a request is routed to an aggregate job, the system shall not create a request-specific community map.
+Q24 When a map-enabled retrieval completes, the system shall render the submitted question, accepted global communities, retrieved sections, and actual `global_answer` on the live section UMAP above the unchanged three-example map.
+Q25 When a request-specific map is generated, the system shall pass that exact PNG to final synthesis.
+Q26 When a request-specific map is generated, the system shall serve that exact PNG from the token route.
+Q27 If history resolution changes the retrieval wording, then the system shall label the submitted and resolved questions separately in the image.
+Q28 If the relevance gate rejects the question, then the system shall label the rejection in the image.
+Q29 If the relevance gate rejects the question, then the system shall not highlight a community as an answer.
+Q30 If the request token is unknown or older than two hours, then the system shall return HTTP 404 from the image route.
 
-CLOSED: `/search` and `/agent` share the exact split-store retrieval path; `/agent` adds graph-agent iteration and selected-term controls.
+CLOSED: `/search` and `/agent` share the exact split-store retrieval path; `/agent` adds graph-agent iteration and selected-term controls. Local `live` flags are build-tool state; the release row is the API serving commit point.
 Lazy first-request loading of local retrieval models is replaced by startup warmup. No Open WebUI chat bridge or
 Pipelines server is required.
 
 Preconditions: service startup requires both graph and BM25 database connections, the live `xpa` section build,
-the section encoder and cross-encoder model assets. `/agent` additionally requires OpenRouter credentials. Failure modes: missing startup
+the section encoder and cross-encoder model assets. `/agent` additionally requires OpenRouter credentials; visual context requires the generated map and a model that accepts image input. Failure modes: missing startup
 prerequisites prevent readiness; request-time upstream model failures return HTTP 502 and model-budget exhaustion returns HTTP 504.
 
 Run:  python -u src\\arxiv_rag_api.py --serve [--port 8780]
@@ -71,20 +86,31 @@ import hashlib
 import logging
 import random
 import re
+import secrets
 import sys
 import threading
 import time
 import urllib.error
+import os
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
+COMMUNITY_MAP_PATH = Path(os.environ.get(
+    "ARXIV_COMMUNITY_MAP_IMAGE", str(ROOT / ".tmp" / "sections_xpa_queries_community_map.png")
+)).resolve()
+COMMUNITY_MAP_REQUEST_DIR = (ROOT / ".tmp" / "community_request_maps").resolve()
+COMMUNITY_MAP_TOKEN_TTL = 7200
+COMMUNITY_MAP_CACHE_LIMIT = 100
+COMMUNITY_MAP_CACHE_LOCK = threading.Lock()
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi.responses import FileResponse
+from psycopg.errors import QueryCanceled
 from pydantic import BaseModel, Field
 
 import config
@@ -113,6 +139,32 @@ def rrf(rank_lists: list[list[int]], k: int = RRF_K) -> list[tuple[int, float]]:
         for r, item in enumerate(lst):
             score[item] += 1.0 / (k + r + 1)
     return sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def cleanup_community_map_cache(now: float | None = None) -> None:
+    """Expire old request maps and cap the number of retained images.
+
+    Require: the cache path is repository-owned and contains only generated PNGs.
+    Guarantee: existing request maps are at most two hours old and no more than 100 remain.
+    Maintain: active retrievals are not removed because their lifetime is bounded below the TTL.
+    Assert: only direct `.png` children of the configured cache directory are removed.
+    Called by: the `/agent` endpoint before and after generating a request map.
+    Depends on: the local request-map cache directory and its process lock.
+
+    Args:
+        now: Optional wall-clock timestamp for deterministic expiry decisions.
+
+    Returns:
+        None.
+    """
+    with COMMUNITY_MAP_CACHE_LOCK:
+        if not COMMUNITY_MAP_REQUEST_DIR.is_dir():
+            return
+        current = time.time() if now is None else now
+        files = sorted(COMMUNITY_MAP_REQUEST_DIR.glob("*.png"), key=lambda path: path.stat().st_mtime, reverse=True)
+        for index, path in enumerate(files):
+            if index >= COMMUNITY_MAP_CACHE_LIMIT or current - path.stat().st_mtime > COMMUNITY_MAP_TOKEN_TTL:
+                path.unlink(missing_ok=True)
 
 
 def _cut(text: str, max_chars: int | None) -> tuple[str, bool, int]:
@@ -275,7 +327,8 @@ class SearchResponse(BaseModel):
 
 def search_section_graph(conn, bm25_conn, query: str, k: int, mode: str,
                          include_references: bool, max_chars: int,
-                         chunk_label: str = BM25_LABEL) -> dict:
+                         chunk_label: str = BM25_LABEL, graph_build_id: int | None = None,
+                         chunk_build_id: int | None = None) -> dict:
     """Search the active section and BM25 stores without the legacy ANN path.
 
     Require:
@@ -302,13 +355,18 @@ def search_section_graph(conn, bm25_conn, query: str, k: int, mode: str,
     import section_genre as genre
     import section_graphrag as graph
 
-    graph_live = store.live_build(conn, "xpa")
-    bm25_live = ss.live_build(bm25_conn, chunk_label)
+    graph_live = ((graph_build_id, {}) if graph_build_id is not None else store.live_build(conn, "xpa"))
+    bm25_live = (None if chunk_build_id is None else bm25_conn.execute(
+        "SELECT build_id, n_chunks, params FROM lex_build WHERE label=%s AND build_id=%s AND ready",
+        (chunk_label, chunk_build_id),
+    ).fetchone())
+    bm25_live = bm25_live or (ss.live_build(bm25_conn, chunk_label) if chunk_build_id is None else None)
     if graph_live is None or bm25_live is None:
         raise HTTPException(503, "active graph or BM25 build is missing")
     if bm25_live[2].get("source_graph_build") != graph_live[0]:
         raise HTTPException(503, "BM25 generation does not match the active graph build")
-    sg = graph.SectionGraph(conn, "xpa", chunk_label=chunk_label, bm25_conn=bm25_conn)
+    sg = graph.SectionGraph(conn, "xpa", chunk_label=chunk_label, bm25_conn=bm25_conn,
+                            graph_build_id=graph_live[0], chunk_build_id=bm25_live[0])
     warnings: list[str] = []
     sparse_detail: dict[int, dict] = {}
     if mode == "hybrid":
@@ -413,7 +471,9 @@ def search_section_graph(conn, bm25_conn, query: str, k: int, mode: str,
 
 
 def get_section_from_graph(conn, bm25_conn, doc_id: str, section_idx: int,
-                           max_chars: int, chunk_label: str = BM25_LABEL) -> dict | None:
+                           max_chars: int, chunk_label: str = BM25_LABEL,
+                           graph_build_id: int | None = None,
+                           chunk_build_id: int | None = None) -> dict | None:
     """Read a whole section from the active graph and its matching BM25 chunks.
 
     Require:
@@ -435,8 +495,12 @@ def get_section_from_graph(conn, bm25_conn, doc_id: str, section_idx: int,
     Returns:
         The documented section response dictionary, or `None` when absent.
     """
-    graph_live = store.live_build(conn, "xpa")
-    bm25_live = ss.live_build(bm25_conn, chunk_label)
+    graph_live = ((graph_build_id, {}) if graph_build_id is not None else store.live_build(conn, "xpa"))
+    bm25_live = (None if chunk_build_id is None else bm25_conn.execute(
+        "SELECT build_id, n_chunks, params FROM lex_build WHERE label=%s AND build_id=%s AND ready",
+        (chunk_label, chunk_build_id),
+    ).fetchone())
+    bm25_live = bm25_live or (ss.live_build(bm25_conn, chunk_label) if chunk_build_id is None else None)
     if graph_live is None or bm25_live is None:
         raise RuntimeError("active graph or BM25 build is missing")
     build_id = graph_live[0]
@@ -507,8 +571,40 @@ class AgentRequest(BaseModel):
     selected_terms: list[str] = Field(default_factory=list, max_length=32, description="Community Dunning terms to add to lexical retrieval and use for post-fusion community reweighting.")
     timeout_seconds: float = Field(default=180.0, ge=5.0, le=480.0, description="Shared wall-time budget for history resolution and graph-agent model calls.")
     graph_backend: Literal["sql", "age"] = Field(default="sql", description="Section-neighbor traversal backend; AGE never falls back to SQL.")
+    include_community_map: bool = Field(default=False, description="Generate a request-specific UMAP image for final synthesis and Open WebUI.")
     answer_kind: Literal["retrieval", "auto", "lexical_term", "semantic", "summary"] = Field(
         default="retrieval", description="Answer path; retrieval remains the compatibility default.")
+
+
+class AgentRetrievalResponse(BaseModel):
+    """Typed response for completed section retrieval and synthesis.
+
+    Require: the API has a completed retrieval result and build identity.
+    Guarantee: retrieval payloads expose answer, evidence, sections, and backend identity.
+    Maintain: extra trace fields remain available to the Open WebUI Filter.
+    Assert: `answer_kind` selects the retrieval variant.
+    """
+    model_config = {"extra": "allow"}
+    answer_kind: Literal["retrieval"]
+    final: str
+    build: int
+    graph_backend: Literal["sql", "age"]
+    sections: dict[str, dict[str, Any]]
+    evidence: list[dict[str, Any]]
+
+
+class AgentAggregateAccepted(BaseModel):
+    """Typed receipt for an asynchronously queued corpus-wide aggregate.
+
+    Require: a durable aggregate job has been accepted.
+    Guarantee: the receipt carries its job identity and original question.
+    Maintain: no retrieval backend or evidence fields are required.
+    Assert: `answer_kind` selects the aggregate variant.
+    """
+    model_config = {"extra": "allow"}
+    answer_kind: Literal["aggregate_job"]
+    aggregate_job: dict[str, Any]
+    question: str
 
 
 class AggregateRequest(BaseModel):
@@ -619,6 +715,32 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
     def connect_bm25():
         return ss.connect(bm25_dsn or config.ARXIV_BM25_DSN)
 
+    def resolve_release(conn, bm25_conn):
+        """Return the committed graph/BM25 pair, bootstrapping only a complete matched live pair."""
+        import section_store as store
+        release = store.serving_release(conn, "xpa")
+        if release is not None:
+            graph_build, release_label, chunk_build = release
+            if release_label != label:
+                raise RuntimeError(f"serving release uses BM25 label {release_label!r}, expected {label!r}")
+            return graph_build, chunk_build
+        graph_live = store.live_build(conn, "xpa")
+        bm25_live = ss.live_build(bm25_conn, label)
+        if graph_live is None or bm25_live is None or bm25_live[2].get("source_graph_build") != graph_live[0]:
+            raise RuntimeError("no committed serving release and local live builds do not form a matched pair")
+        store.publish_serving_release(conn, "xpa", graph_live[0], label, bm25_live[0])
+        return graph_live[0], bm25_live[0]
+
+    def set_request_statement_timeout(conn, deadline: float) -> None:
+        """Bound each PostgreSQL statement by the current request budget and 300-second cap."""
+        remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+        conn.execute("SELECT set_config('statement_timeout', %s, false)", (f"{min(300000, remaining_ms)}ms",))
+
+    def require_request_budget(deadline: float) -> None:
+        """Raise when the shared wall-time budget is exhausted at a stage boundary."""
+        if time.monotonic() >= deadline:
+            raise TimeoutError("request deadline exhausted")
+
     def warm_retrieval() -> None:
         LOG.info("Startup warmup: validating live %s build", label)
         conn = connect()
@@ -628,7 +750,9 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             import section_store as store
             store.ensure_schema(conn)
             import section_graphrag as graph
-            section_graph = graph.SectionGraph(conn, "xpa", chunk_label=label, bm25_conn=bm25_conn)
+            graph_build, chunk_build = resolve_release(conn, bm25_conn)
+            section_graph = graph.SectionGraph(conn, "xpa", chunk_label=label, bm25_conn=bm25_conn,
+                                               graph_build_id=graph_build, chunk_build_id=chunk_build)
             state["build"] = section_graph.build
             section_graph.embed("Open WebUI startup warmup")
         finally:
@@ -670,7 +794,9 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
         conn = connect()
         bm25_conn = connect_bm25()
         try:
-            return search_section_graph(conn, bm25_conn, query, k, mode, include_references, max_chars, label)
+            graph_build, chunk_build = resolve_release(conn, bm25_conn)
+            return search_section_graph(conn, bm25_conn, query, k, mode, include_references, max_chars,
+                                        label, graph_build, chunk_build)
         finally:
             conn.close()
             bm25_conn.close()
@@ -854,6 +980,7 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
         return {"job_id": job_id, "status": "queued"}
 
     @app.post("/agent", operation_id="answer_with_section_graph",
+              response_model=AgentRetrievalResponse | AgentAggregateAccepted,
               summary="Answer with the section-graph agent and return its trace and evidence")
     def agent_ep(request: AgentRequest, response: Response):
         """Require: validated question and live xpa graph. Guarantee: JSON-safe answer, trace, gate, and bounded evidence.
@@ -873,14 +1000,31 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 predicate=predicate,
                 model=request.model,
             ), response)
-            return {"aggregate_job": receipt, "answer_kind": "semantic", "question": request.question}
+            return {"aggregate_job": receipt, "answer_kind": "aggregate_job", "question": request.question}
+
+        if request.include_community_map and not COMMUNITY_MAP_PATH.is_file():
+            raise HTTPException(status_code=503, detail="community map image is unavailable")
 
         deadline = time.monotonic() + request.timeout_seconds
         conn = connect()
         bm25_conn = connect_bm25()
         try:
-            sg = graph.SectionGraph(conn, "xpa", bm25_conn=bm25_conn, graph_backend=request.graph_backend)
+            set_request_statement_timeout(conn, deadline)
+            set_request_statement_timeout(bm25_conn, deadline)
+            require_request_budget(deadline)
+            graph_build, chunk_build = resolve_release(conn, bm25_conn)
+            sg = graph.SectionGraph(conn, "xpa", bm25_conn=bm25_conn, graph_backend=request.graph_backend,
+                                    graph_build_id=graph_build, chunk_build_id=chunk_build)
+            require_request_budget(deadline)
+            set_request_statement_timeout(conn, deadline)
+            set_request_statement_timeout(bm25_conn, deadline)
             selected_model = request.model.removeprefix("openrouter/") if request.model else None
+            map_token = None
+            map_output = None
+            if request.include_community_map:
+                cleanup_community_map_cache()
+                map_token = secrets.token_urlsafe(24)
+                map_output = str(COMMUNITY_MAP_REQUEST_DIR / f"{map_token}.png")
             question = request.question
             if request.history:
                 import summarize_clusters as clusters
@@ -895,6 +1039,9 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 )["content"].strip()
                 if rewritten:
                     question = rewritten
+            require_request_budget(deadline)
+            set_request_statement_timeout(conn, deadline)
+            set_request_statement_timeout(bm25_conn, deadline)
             result = graph.agent_answer(
                 sg,
                 question,
@@ -906,7 +1053,14 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 per_query=request.per_query,
                 selected_terms=request.selected_terms,
                 deadline=deadline,
+                community_map_image=str(COMMUNITY_MAP_PATH) if request.include_community_map else None,
+                community_map_output=map_output,
+                community_map_question=request.question,
             )
+            require_request_budget(deadline)
+            if request.include_community_map:
+                cleanup_community_map_cache()
+            set_request_statement_timeout(conn, deadline)
             included = {
                 "question", "seeds", "subgraph", "partials", "partials_rejected",
                 "global_answer", "final", "evidence", "traversal", "section_scores",
@@ -916,6 +1070,10 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             report = {key: value for key, value in result.items() if key in included}
             report["original_question"] = request.question
             report["question"] = question
+            report["community_map_available"] = bool(map_token and Path(map_output).is_file())
+            report["community_map_included"] = bool(request.include_community_map and not result.get("question_rejected"))
+            if report["community_map_available"]:
+                report["community_map_token"] = map_token
             report["partials_rejected"] = [
                 {key: item[key] for key in ("community", "verdict") if key in item}
                 for item in result.get("partials_rejected", [])
@@ -968,7 +1126,11 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             report["communities"] = summaries
             report["build"] = sg.build
             report["graph_backend"] = request.graph_backend
+            report["answer_kind"] = "retrieval"
             return json_safe(report)
+        except QueryCanceled as exc:
+            LOG.warning("Graph agent PostgreSQL statement timed out: %s", exc)
+            raise HTTPException(504, "Graph retrieval exceeded its PostgreSQL statement budget") from exc
         except TimeoutError as exc:
             LOG.warning("Graph agent timed out: %s", exc)
             raise HTTPException(504, f"Graph agent exceeded its {request.timeout_seconds:g}-second request budget: {exc}") from exc
@@ -992,7 +1154,9 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
         conn = connect()
         bm25_conn = connect_bm25()
         try:
-            got = get_section_from_graph(conn, bm25_conn, doc_id, section_idx, max_chars, label)
+            graph_build, chunk_build = resolve_release(conn, bm25_conn)
+            got = get_section_from_graph(conn, bm25_conn, doc_id, section_idx, max_chars, label,
+                                         graph_build, chunk_build)
         finally:
             conn.close()
             bm25_conn.close()
@@ -1030,6 +1194,47 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             result.append({"term": term, "label": f"{term} — {labels}", "communities": communities})
         result.sort(key=lambda row: (row["term"].casefold()))
         return {"build": build_id, "terms": result}
+
+    @app.get("/community-map.png", operation_id="get_community_map",
+             summary="Generated section UMAP and three example query panels")
+    def community_map_ep():
+        """Serve the repository map used by optional final synthesis context.
+
+        Require: the section query panel has generated the configured PNG.
+        Guarantee: return the exact local artifact or an explicit 404.
+        Maintain: this route does not rebuild the map or run retrieval.
+        Assert: the returned media type is PNG.
+        """
+        if not COMMUNITY_MAP_PATH.is_file():
+            raise HTTPException(status_code=404, detail="community map image is unavailable")
+        return FileResponse(
+            COMMUNITY_MAP_PATH,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @app.get("/community-map/{token}.png", operation_id="get_request_community_map",
+             summary="Serve the query-specific community map for one recent retrieval")
+    def request_community_map_ep(token: str):
+        """Serve only a recently generated request map identified by its opaque token.
+
+        Require: token came from a successful `/agent` retrieval report.
+        Guarantee: return the exact PNG used by that request's final synthesis.
+        Maintain: path resolution stays within the generated-map cache; expired tokens are unavailable.
+        Assert: token format, file freshness, and PNG media type are valid.
+        """
+        if re.fullmatch(r"[A-Za-z0-9_-]{32}", token) is None:
+            raise HTTPException(status_code=404, detail="community map token is unknown or expired")
+        image_path = (COMMUNITY_MAP_REQUEST_DIR / f"{token}.png").resolve()
+        if image_path.parent != COMMUNITY_MAP_REQUEST_DIR or not image_path.is_file():
+            raise HTTPException(status_code=404, detail="community map token is unknown or expired")
+        if time.time() - image_path.stat().st_mtime > COMMUNITY_MAP_TOKEN_TTL:
+            raise HTTPException(status_code=404, detail="community map token is unknown or expired")
+        return FileResponse(
+            image_path,
+            media_type="image/png",
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
 
     @app.get("/communities", operation_id="list_communities", response_model=list[CommunityRow],
              summary="List the topic communities of the library, largest first, with their draft titles")

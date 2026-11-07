@@ -1,16 +1,17 @@
 """| Stage | Mechanism | Tag | Ref |
 |---|---|---|---|
-| ENABLE | Install as an active, model-specific Filter and expose its per-chat toggle. | [contract] | R1 |
-| SELECT | UserValves presents the live community Dunning terms as a dynamic multiselect. | [optional] | R9 |
-| RETRIEVE | Inlet announces retrieval and sends question, selected terms, and model to `/agent` once. | [mandatory] | R2, R5, R9 |
-| CHECK | Report evidence counts or stop the chat with the retrieval error. | [mandatory] | R5, R6 |
+| ENABLE | Update active Function `raxiv_graphrag` and expose its per-chat toggle. | [contract] | R1 |
+| SELECT | UserValves presents live community terms; Valves selects SQL or AGE traversal. | [optional] | R9, R15 |
+| RETRIEVE | Inlet sends question, selected terms, model, selected backend, map flag, and bounded API deadline to `/agent` once. | [mandatory] | R2, R5, R9, R15, R18, R21 |
+| AGGREGATE | Auto-classified corpus count jobs are polled and resumed through the durable API job contract. | [optional] | R16-R17 |
+| CHECK | Validate the response discriminator and selected backend contract or stop with the retrieval error. | [mandatory] | R5, R6, R20 |
 | ACKNOWLEDGE | Request only an acknowledgement; outlet displays the selected pipeline model's answer directly. | [mandatory] | R3, R10, R14 |
-| RENDER | Group exact passages by canonical paper in expandable Markdown and synchronize client output. | [mandatory] | R4, R7, R10-R13 |
+| RENDER | Group exact passages by canonical paper, embed the optional request-specific query map, and synchronize client output. | [mandatory] | R4, R7, R10-R13, R21-R22 |
 | GATE | A question the relevance gate rejected is answered with the gate's notice, never from the model's memory. | [mandatory] | R8 |
 
 title: arXiv Section Retrieval Filter
 author: local
-version: 0.9.0
+version: 1.1.0
 description: Displays retrieved source passages before separately labeled model commentary.
 
 R1 Set `self.toggle = True`; keep the Filter active but non-global, then attach it to the intended
@@ -30,7 +31,8 @@ and a completed status with evidence/paper counts or an error after retrieval; b
 calls MUST emit no status. Given a successful report, Then the status MUST count its evidence only.
 R6 If retrieval times out, returns an HTTP error, or returns an invalid report, inlet MUST raise a
 descriptive error before model generation; it MUST NOT inject a fallback instruction. `timeout_seconds`
-varies by deployment and defaults to 600 seconds. Given a timeout, Then the chat MUST show its limit
+varies by deployment and defaults to 600 seconds; the API deadline is capped at 480 seconds and the
+HTTP client allows 10 additional seconds for delivery. Given a timeout, Then the chat MUST show its limit
 and endpoint. Given no event emitter, Then the same retrieval/error contract MUST hold.
 R7 Given a successful report, Then outlet MUST prepend the retrieved entity/community breakdown,
 section sources, and each passage's returned text before separately labeled model commentary, independent of generated prose.
@@ -45,6 +47,15 @@ R11 WHEN structured `output` is present, outlet SHALL synchronize its final assi
 R12 Main and `_methods` source records sharing the API's canonical arXiv URL SHALL count as one paper and share one expandable source group; retain all source keys and passages, and label methods records explicitly. Without a URL, use doc_id without its `_methods` suffix. Disclosure opening and summary tags SHALL occupy separate lines, matching the installed OWUI tokenizer.
 R13 WHEN sources give comparison criteria, the model SHALL use them as criteria and actual methods as alternatives; unsupported table cells say not reported. Preserve distinct change targets, including parameter-changing extensions, and attribute recommendations/proposals. Overview/subgraph Mermaid blocks SHALL be visible; unused seed-reweighting tables SHALL be omitted.
 R14 Accepted Model commentary SHALL use report.final directly, with citation-link rewriting only; discard the framework's generated acknowledgement instead of introducing another interpretation. The selected model remains forwarded to the pipeline, which owns synthesis and its canonical-paper coverage inventory.
+R15 The Function SHALL send its configured `graph_backend` (`age` or `sql`) on every `/agent` request and SHALL reject any response whose reported backend differs from the requested backend. The default backend SHALL be `age`.
+R16 The Function SHALL send `answer_kind=auto`; a recognized global count response SHALL poll its durable job and report estimate, interval, and uncertainty without claiming AGE traversal.
+R17 WHEN a job is incomplete without uncertain calls, the Function MAY call resume once; uncertain provider calls or failed jobs SHALL stop with a visible error.
+R18 The Function SHALL pass `timeout_seconds=min(480, max(5, valves.timeout_seconds))` to `/agent`; the HTTP client SHALL allow that API budget plus 10 seconds for response delivery.
+R20 Retrieval replies SHALL declare `answer_kind=retrieval`; aggregate job receipts are handled only through the 202 job path and never treated as graph evidence.
+R21 `include_community_map` defaults to true and is sent with each retrieval. If enabled, inlet SHALL require API confirmation that the request map was generated; for a non-rejected query it SHALL also require confirmation that synthesis received it. Inlet SHALL use the response token to render that exact API-served image. If disabled, it SHALL neither request nor render the map.
+R22 The request map SHALL label the user's question, show its accepted global communities and retrieved sections on the corpus UMAP, include the live global community summary, and retain the three example panels below. It SHALL be the same image sent to final synthesis. The renderer SHALL describe it as query-specific context and shall not call it evidence.
+
+CLOSED: Keep one active Function identity; separate SQL and AGE Function copies drifted and caused the AGE test import to be removed after verification.
 
 CLOSED: This is an in-process Filter Function, not a legacy Pipelines server class or Pipe.
 Keep it model-specific for per-chat opt-in; marking it global forces it on across models.
@@ -63,6 +74,7 @@ field suppresses only the visual card.
 """
 
 import html
+import asyncio
 import json
 import logging
 import os
@@ -127,11 +139,20 @@ class Filter:
                     if isinstance(row, dict) and row.get("term") and row.get("label")
                 ]
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-                log.warning("Could not load community term options: %s", exc)
+                log.warning("Could not load AGE community term options: %s", exc)
                 return []
 
     class Valves(BaseModel):
         priority: int = Field(default=0, description="Filter execution priority.")
+        graph_backend: str = Field(
+            default="age",
+            pattern="^(age|sql)$",
+            description="Neighbor traversal backend; AGE is the default, SQL remains available.",
+        )
+        include_community_map: bool = Field(
+            default=True,
+            description="Send the repository's section-map image to final synthesis and show it in the answer.",
+        )
         rag_api_url: str = Field(
             default=DEFAULT_RAG_API_URL,
             description="ArXiv graph API origin on the graph host, reachable from Open WebUI.",
@@ -371,6 +392,16 @@ class Filter:
         communities = report.get("communities") or {}
         evidence_rows = report.get("evidence") or []
         lines = ["\n\n<!-- arxiv-retrieved-context -->", "### Retrieved graph evidence"]
+        map_url = report.get("community_map_url")
+        if isinstance(map_url, str) and map_url.startswith(("http://", "https://")):
+            lines.extend([
+                "",
+                "#### This question on the corpus map",
+                "",
+                f"![Query-specific community map with the live global summary and three corpus examples]({html.escape(map_url, quote=True)})",
+                "",
+                "The top panel shows this question's global community result and retrieval footprint; the three panels below are examples. Source evidence is listed below.",
+            ])
 
         selected_terms = report.get("selected_terms") or []
         ignored_terms = report.get("ignored_terms") or []
@@ -496,6 +527,30 @@ class Filter:
             lines.append("  " + ",".join(cls._toon_value(value) for value in values))
         return "\n".join(lines)
 
+    @staticmethod
+    def _aggregate_final(result: dict[str, Any]) -> str:
+        """Render a completed semantic tally with its interval and audit mode.
+
+        Require: result contains estimate, interval, convergence, and per-community audit rows.
+        Guarantee: output distinguishes estimate from uncertainty and states whether the budget converged.
+        Maintain: numeric values come only from the tally result.
+        Assert: interval endpoints are presented in ascending order by the estimator contract.
+
+        Args:
+            result: Completed semantic tally result.
+        Returns:
+            User-facing estimate and interval text.
+        """
+        interval = result["interval"]
+        audit = result.get("audit") or []
+        population = sum(int(row["N"]) for row in audit)
+        convergence = "target precision reached" if result.get("converged") else "call budget reached before target precision"
+        return (
+            f"Estimated papers matching the predicate: {result['estimate']:.1f} of {population}. "
+            f"Sequential 95% sampling interval: {interval[0]:.1f} to {interval[1]:.1f}. "
+            f"{convergence}. This interval covers sampling uncertainty, not classifier accuracy."
+        )
+
     async def inlet(
         self,
         body: dict[str, Any],
@@ -553,15 +608,17 @@ class Filter:
         if self.valves.api_key:
             headers["Authorization"] = f"Bearer {self.valves.api_key}"
         api_url = self.valves.rag_api_url.rstrip("/")
+        api_timeout = min(480.0, max(5.0, float(self.valves.timeout_seconds)))
         started = monotonic()
-        log.info("ArXiv graph retrieval started: %s/agent", api_url)
+        graph_backend = self.valves.graph_backend
+        log.info("ArXiv %s graph retrieval started: %s/agent", graph_backend.upper(), api_url)
         if __event_emitter__:
             await __event_emitter__({
                 "type": "status",
                 "data": {"description": "Searching arXiv graph…", "done": False},
             })
         try:
-            async with httpx.AsyncClient(timeout=self.valves.timeout_seconds) as client:
+            async with httpx.AsyncClient(timeout=api_timeout + 10.0) as client:
                 response = await client.post(
                     f"{api_url}/agent",
                     json={
@@ -574,18 +631,77 @@ class Filter:
                         "per_query": self.valves.per_query,
                         "max_chars": self.valves.max_chars,
                         "selected_terms": selected_terms,
+                        "timeout_seconds": api_timeout,
+                        "graph_backend": graph_backend,
+                        "include_community_map": self.valves.include_community_map,
+                        "answer_kind": "auto",
                     },
                     headers=headers,
                 )
                 response.raise_for_status()
                 report = response.json()
-                if (
+                if response.status_code == 202 and isinstance(report, dict) and isinstance(report.get("aggregate_job"), dict):
+                    receipt = report["aggregate_job"]
+                    job_id = receipt.get("job_id")
+                    if not isinstance(job_id, str) or not job_id:
+                        raise ValueError("aggregate submission omitted job_id")
+                    deadline = started + self.valves.timeout_seconds
+                    resumed = False
+                    while monotonic() < deadline:
+                        job_response = await client.get(f"{api_url}/aggregate/{job_id}", headers=headers)
+                        job_response.raise_for_status()
+                        snapshot = job_response.json()
+                        status = snapshot.get("status")
+                        if status == "completed":
+                            result = snapshot.get("result")
+                            if not isinstance(result, dict):
+                                raise ValueError("completed aggregate job omitted result")
+                            report = {
+                                "answer_kind": "semantic_aggregate",
+                                "aggregate_result": result,
+                                "aggregate_manifest": snapshot.get("manifest", {}),
+                                "final": self._aggregate_final(result),
+                                "sections": {},
+                                "evidence": [],
+                                "question": question,
+                            }
+                            break
+                        if status in {"failed", "incomplete"}:
+                            if status == "incomplete" and not resumed and not snapshot.get("calls_uncertain"):
+                                resume_response = await client.post(f"{api_url}/aggregate/{job_id}/resume", headers=headers)
+                                resume_response.raise_for_status()
+                                resumed = True
+                            else:
+                                raise ValueError(snapshot.get("error") or "aggregate job stopped with uncertain calls")
+                        elif status not in {"queued", "running"}:
+                            raise ValueError(f"aggregate job returned unknown status {status!r}")
+                        if __event_emitter__:
+                            await __event_emitter__({
+                                "type": "status",
+                                "data": {"description": f"Global tally {status}: {snapshot.get('calls_completed', 0)} labels saved", "done": False},
+                            })
+                        await asyncio.sleep(2)
+                    else:
+                        raise httpx.TimeoutException(f"aggregate job exceeded {self.valves.timeout_seconds:g} seconds")
+                is_aggregate = isinstance(report, dict) and report.get("answer_kind") == "semantic_aggregate"
+                if (not is_aggregate and (
                     not isinstance(report, dict)
+                    or report.get("answer_kind") != "retrieval"
                     or not isinstance(report.get("final"), str)
                     or not isinstance(report.get("sections"), dict)
                     or not isinstance(report.get("evidence"), list)
-                ):
-                    raise ValueError("agent API response is missing final answer, sections, or evidence")
+                    or report.get("graph_backend") != graph_backend
+                )):
+                    raise ValueError(f"agent API response is missing final answer, {graph_backend.upper()} backend confirmation, sections, or evidence")
+                if not is_aggregate and self.valves.include_community_map:
+                    if report.get("community_map_available") is not True:
+                        raise ValueError("agent API did not generate this query's community map")
+                    if not report.get("question_rejected") and report.get("community_map_included") is not True:
+                        raise ValueError("agent API did not confirm community-map synthesis")
+                    map_token = report.get("community_map_token")
+                    if not isinstance(map_token, str) or re.fullmatch(r"[A-Za-z0-9_-]{32}", map_token) is None:
+                        raise ValueError("agent API did not return a valid request-specific community map token")
+                    report["community_map_url"] = f"{api_url}/community-map/{map_token}.png"
         except (httpx.HTTPError, ValueError) as exc:
             if isinstance(exc, httpx.TimeoutException):
                 detail = f"timed out after {self.valves.timeout_seconds:g} seconds"
@@ -619,6 +735,11 @@ class Filter:
             "The application will display that pipeline answer and its exact retrieved passages directly. "
             "Return exactly: Retrieval complete. Do not add another interpretation or repeat the answer."
         )
+        if report.get("answer_kind") == "semantic_aggregate":
+            context = (
+                "The corpus-wide tally is complete. Return exactly the supplied aggregate answer and its uncertainty; "
+                "do not reinterpret the estimate or add unsupported counts."
+            )
         if report.get("question_rejected"):
             context = (
                 "The arXiv section-graph relevance gate rejected the user's question: "
@@ -641,10 +762,13 @@ class Filter:
             **report,
             "query": question,
         }
-        description = (
+        if report.get("answer_kind") == "semantic_aggregate":
+            description = f"Global semantic tally complete: {report['aggregate_result'].get('calls', 0)} papers classified."
+        else:
+            description = (
             f"Retrieved {len(evidence_rows)} evidence sections from {len(paper_ids)} arXiv papers "
             f"in {monotonic() - started:.1f}s."
-        )
+            )
         log.info(description)
         if __event_emitter__:
             await __event_emitter__({
@@ -710,17 +834,19 @@ class Filter:
             target[field] = rendered + self._render_graph_cards(report)
 
         output = assistant.get("output")
-        if isinstance(output, list):
-            # The current OWUI client renders output_text, not the legacy content string.
-            # Its outlet middleware persists both, so update the same final answer in each.
-            rendered = self._text(assistant.get("content"))
-            final_message = next((item for item in reversed(output) if isinstance(item, dict)
-                                  and item.get("type") == "message" and item.get("role", "assistant") == "assistant"), None)
-            if final_message is None:
-                final_message = {"type": "message", "role": "assistant", "status": "completed", "content": []}
-                output.append(final_message)
-            parts = final_message.get("content") or []
-            final_message["content"] = [{"type": "output_text", "text": rendered},
-                                        *(part for part in parts if not isinstance(part, dict)
-                                          or part.get("type") not in {"output_text", "text"})]
+        if not isinstance(output, list):
+            output = []
+            assistant["output"] = output
+        # The current OWUI client renders output_text, not the legacy content string.
+        # Its outlet middleware persists both, so update the same final answer in each.
+        rendered = self._text(assistant.get("content"))
+        final_message = next((item for item in reversed(output) if isinstance(item, dict)
+                              and item.get("type") == "message" and item.get("role", "assistant") == "assistant"), None)
+        if final_message is None:
+            final_message = {"type": "message", "role": "assistant", "status": "completed", "content": []}
+            output.append(final_message)
+        parts = final_message.get("content") or []
+        final_message["content"] = [{"type": "output_text", "text": rendered},
+                                    *(part for part in parts if not isinstance(part, dict)
+                                      or part.get("type") not in {"output_text", "text"})]
         return body

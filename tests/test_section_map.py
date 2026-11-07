@@ -48,6 +48,18 @@ def test_edges_for_computes_once_then_reads_the_cache_and_refits_the_same_null(t
     assert np.array_equal(e1["knn_idx"], e2["knn_idx"])
 
 
+def test_edges_for_invalidates_same_size_cache_when_vectors_or_settings_change(tmp_path):
+    X, _ = _world()
+    path = str(tmp_path / "e.npz")
+    smap.edges_for("dense", X, path, topk=5)
+    edited = X.copy()
+    edited[0, 0] += 0.01
+    _, changed_vectors = smap.edges_for("dense", edited, path, topk=5)
+    _, changed_settings = smap.edges_for("dense", edited, path, topk=4)
+    assert changed_vectors["knn_idx"].shape == edited.shape[:1] + (5,)
+    assert changed_settings["knn_idx"].shape == edited.shape[:1] + (4,)
+
+
 def test_communities_from_graph_recovers_planted_clusters_from_the_fused_two_space_graph(monkeypatch):
     from sklearn.metrics import adjusted_rand_score as ari
     import arxiv_community_map as m

@@ -150,6 +150,16 @@ def test_fingerprint_is_stable_and_sensitive_to_one_character():
     assert m.fingerprint(a) != m.fingerprint([_rec("one"), _rec("twp")])
 
 
+def test_fingerprint_covers_record_identity_order_and_build_settings():
+    base = [{"doc_id": "arxiv/one", "section_idx": 0, "ord": 0, "text": "same"},
+            {"doc_id": "arxiv/two", "section_idx": 1, "ord": 1, "text": "same"}]
+    reordered = list(reversed(base))
+    edited = [dict(base[0]), dict(base[1], text="changed")]
+    assert m.fingerprint(base, {"model": "m2v-a"}) != m.fingerprint(reordered, {"model": "m2v-a"})
+    assert m.fingerprint(base, {"model": "m2v-a"}) != m.fingerprint(edited, {"model": "m2v-a"})
+    assert m.fingerprint(base, {"model": "m2v-a"}) != m.fingerprint(base, {"model": "m2v-b"})
+
+
 def test_persist_writes_vectors_communities_assignments_and_exemplars_on_the_live_build_and_can_run_twice():
     import psycopg
     import sparsevec_store as ss

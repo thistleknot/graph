@@ -197,11 +197,22 @@ def write_sections_md(allrecs: list[dict], recs: list[dict], ex: dict, summ: dic
     return n, n_cut
 
 
-def fingerprint(recs: list[dict]) -> str:
-    """Guarantee: a hash of the chunk texts in order. Two runs share it only if they saw the same text."""
+def fingerprint(recs: list[dict], params: dict | None = None) -> str:
+    """Fingerprint ordered record identity, text, and build settings for derived-artifact reuse.
+
+    Require: records are in the exact order consumed by downstream artifacts.
+    Guarantee: changed keys, text, or supplied build settings produce a different digest.
+    Maintain: callers omitting settings retain deterministic content identity.
+    Assert: records are JSON-compatible for stable key serialization.
+    """
     h = hashlib.md5()
     for r in recs:
+        h.update(json.dumps((r.get("doc_id"), r.get("section_idx"), r.get("ord")),
+                            ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        h.update(b"\0")
         h.update(hashlib.md5(r["text"].encode("utf-8")).digest())
+    h.update(json.dumps(params or {}, sort_keys=True, ensure_ascii=False,
+                        separators=(",", ":")).encode("utf-8"))
     return h.hexdigest()
 
 

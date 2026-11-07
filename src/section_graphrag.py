@@ -6,11 +6,13 @@
 | REWEIGHT | Apply selected-term community affinity after fusion and before top-k. | [optional] | G16 |
 | EXPAND | Walk up to HOPS edges from each seed and rank neighbours by edge weight. | [mandatory] | G2, G13 |
 | CANDIDATE | Select eligible summarized communities and score sections with the cross-encoder. | [mandatory] | G3, G15 |
-| ANSWER | Compare methods on source-defined axes using retained section evidence. | [mandatory] | G4, G5, G7, G14, G22 |
+| ANSWER | Compare methods on source-defined axes using retained section evidence. | [mandatory] | G4, G5, G7, G14, G22, G26 |
+| VISUAL CONTEXT | Render the active query's UMAP route and live global-community summary above the three preserved example panels; pass and serve the same request image. | [optional] | G25 |
 | BOUND | Share the caller's deadline across every internal textual model call. | [contract] | G21 |
 | TRAVERSE | Let the ReAct loop request bounded additional searches and reads. | [optional] | G8-G14 |
 | STORE | Read graph state from `section_store.py` and lexical state from `sparsevec_store.py`. | [contract] | G17, G19 |
 | AGE EXPAND | Use build-matched AGE Cypher for section neighbors only when explicitly selected. | [optional] | G23 |
+| RESOURCES | Reuse immutable release-keyed tokenizer, vocabulary, section keys, community sets, and model. | [contract] | G24 |
 
 G1  The dense and BPE BM25 feature spaces are frozen for the live builds. Stored sparse vectors carry saturated term frequency; query weights carry IDF times query frequency. Dense and sparse scores are fused by rank because their scales differ.
 G6  WHEN the build holds the genre axes (section_store D7) the dense arm seeds from the vectors with them removed and projects the question the same way: hybrid recall@50 on the known-item
@@ -25,9 +27,9 @@ G7  The evidence is a CENTREPOINT (section_store D8) of each of the top CENTRE_K
     sections nearest the question: 8-9 sections instead of 14-18 (15,000 / 38,812 / 27,580 characters against 27,362 / 76,440 / 55,359 on three questions). Not measured: answer quality.
 G8  (operator 2026-10-08: "it's not enough to simply retrieve a subgraph; show the subgraph to an llm react agent that can choose to iterate more"; 2026-10-09: "by default branch out 3 hops from
     whatever nodes our initial sub graph lands on ... a tunable parm, same as number of searches the react agent can do ... no more than 3 for either"; "this avoids letting the user specify more
-    hops out") The agent never extends the graph by hops. HOPS (default 3) is a parameter of every query's walk (G13); AGENT_QUERIES (default 3) is how many searches the agent may make. Each of
-    AGENT_QUERIES search rounds gives the agent up to MAX_READS reads and one SEARCH words (or ANSWER); a closing round lets it READ and then ANSWER; ANSWER at any point stops. The loop is pure:
-    the model call and the database actions are injected.
+    hops out") HOPS (default 3) bounds each query's vector-edge walk (G13); AGENT_QUERIES (default 3)
+    is how many searches the agent may make. Each search round gives it up to MAX_READS reads plus one SEARCH opportunity; a closing round allows READ, then ANSWER. ANSWER at any
+    point stops. The loop is pure: the model call and database actions are injected.
 G9  A reply that is not an action, a key outside the working set, a read already done or out of reads, a SEARCH with no words, or a round that never searches costs that attempt or chance and is told
     to the agent in its history; it is never corrected or retried for the agent. The final answer is G5's synthesis over the global view and the evidence: every section read first, then the standard evidence.
 G11 (operator 2026-10-08: "the react agent decides its searches after seeing its query informed by the community AND seeing the subgraph pulled from its first query ... a few-shot example of what
@@ -50,8 +52,7 @@ G10 (operator 2026-10-08: "the global communities help inform the react agent ..
     The seed is the question's checksum and the round number, so a run is reproducible. Measured on build 32: the 12 largest communities hold 19.5% of the sections and 4.1% of the weight.
 G14 (operator 2026-10-09: "the global summarized answer (over partials) is input to the subgraph interpretation for the final response") WHEN the agent ran, the final response interprets the WHOLE
     subgraph the traversal saw, in the light of the global answer: every section the agent read, the centrepoint of each top community, then every section of every query's subgraph nearest the
-    question first (`subgraph_order`). A section any query showed is never left out; the characters per section shrink to fit ANSWER_BUDGET_CHARS (`answer_chars`) and every cut says so (G5). Before this
-    the evidence came from the question's first retrieval alone, so a search of the agent's could not change the answer unless it read what it found.
+    question first (`subgraph_order`). A section any query showed is never left out; each prompt section gets max(1200, min(6000, 14000 // section_count)) characters and every cut says so (G5). The API response and visible source cards retain the full retrieved text. Before this the evidence came from the question's first retrieval alone, so a search of the agent's could not change the answer unless it read what it found.
 G5  The final prompt carries each section whole up to `section_chars` and says so when it cuts; a cut is never silent. Sections are keyed doc_id#section_idx and the
     section header carries NO community number: with "community 12" in the header the model cited [c12] for sections (observed 2026-10-07, three times in three questions).
 G15 (operator 2026-10-13: "I now officially regret JEV ... just use query + section with minilm cross-encoder"; it replaces the 2026-10-12 Jev-Style community-summary gate, which at 0.50 rejected
@@ -70,8 +71,11 @@ G18 (operator 2026-10-21): retrieve the top 144 chunks by BM25 sparsevec; rerank
 G19 The graph connection owns section metadata, communities, and record_id-only `sect_embedding` rows; the BM25 connection owns the lexical build, record_id-only sparse vectors, metadata, sample, tokenizer, and IDF. Every graph section key must be represented in the pinned BM25 metadata before the API serves retrieval; unmatched BM25 keys are excluded and counted.
 G20 Dense and sparse bridge record_id values are globally unique within their owning database. Build membership and business keys are resolved only through the metadata row; ord remains the section/chunk-local ID returned to retrieval callers.
 G21 WHEN a request supplies a monotonic deadline, all partial, reduction, action, and final model calls SHALL share it; empty or unfinished model replies SHALL fail before agent parsing. Internal reasoning is disabled by the textual task client.
-G22 WHEN sources supply comparison criteria, final synthesis SHALL preserve those axes as criteria, actual methods as alternatives, distinct change targets, and proposals versus demonstrated findings. The canonical-paper inventory requires additional approaches outside the principal table; unsupported table cells say not reported. Final synthesis allows 2048 completion tokens; action and summary calls retain their 1024-token default. The agent SHALL seek comparison sections and methods crossing category boundaries.
+G22 WHEN sources supply comparison criteria, final synthesis SHALL preserve those axes as criteria, actual methods as alternatives, distinct change targets, and proposals versus demonstrated findings. The canonical-paper inventory requires additional approaches outside the principal table; unsupported table cells say not reported. Final synthesis allows 4096 completion tokens; action and summary calls retain their 1024-token default. The agent SHALL seek comparison sections and methods crossing category boundaries.
 G23 WHERE `graph_backend=age`, section-neighbor expansion SHALL use the matching AGE build graph; the default `sql` backend remains unchanged and AGE errors never fall back.
+G24 Cache keys include explicit graph/BM25 build IDs or immutable model/tokenizer identity; database connections, ranking columns, and query/community-term state remain request-local.
+G25 WHEN `community_map_image` is supplied, the image SHALL show the submitted question, its scored global communities and retrieved sections on the corpus UMAP, its actual global community summary, and the unchanged three example-query panels; only final synthesis SHALL receive the image. If history resolution changed the retrieval wording, the image SHALL label both wordings. The prompt SHALL identify the live panel as derived from this query and its summary, and the example panels as corpus context; factual claims SHALL remain grounded in retrieved source sections. IF the relevance gate rejects the query, THEN the image SHALL label the rejection and SHALL not imply that any community answered it.
+G26 WHEN final synthesis returns `finish_reason=length` and identifies its OpenRouter provider, retry that same prompt and optional image once with that provider excluded. IF the retry is unfinished, THEN fail without returning partial content. Agent actions, community summaries, and non-agent answers SHALL not use this retry.
 
 CLOSED: Selected terms are not LLM-rewritten query text and do not hard-filter communities. Their lexical effect enters the sparse arm; their Dunning effect reweights fused candidates before top-k.
 Preconditions: selected terms come from the active build's Dunning inventory; unknown or legacy terms without G² contribute no community affinity.
@@ -83,7 +87,9 @@ import os
 import logging
 import re
 import sys
+import threading
 import time
+from functools import lru_cache
 from collections import defaultdict
 
 import numpy as np
@@ -96,6 +102,52 @@ import section_store as st
 import age_graph
 import section_sparse as sparse
 import sparsevec_store as sparsevec
+
+_RESOURCE_CACHE: dict[tuple, object] = {}
+_RESOURCE_CACHE_LOCK = threading.RLock()
+
+
+def _cached_release_resource(key: tuple, load):
+    """Cache one immutable database-derived retrieval value by release identity.
+
+    Require: `key` contains all source build IDs and configuration affecting `load`.
+    Guarantee: repeated access returns the same cached object until bounded eviction.
+    Maintain: the cache stores no connections or query-local ranking state.
+    Assert: `load` returns data safe for concurrent read-only use.
+    """
+    with _RESOURCE_CACHE_LOCK:
+        if key in _RESOURCE_CACHE:
+            return _RESOURCE_CACHE[key]
+        value = load()
+        _RESOURCE_CACHE[key] = value
+        while len(_RESOURCE_CACHE) > 12:
+            _RESOURCE_CACHE.pop(next(iter(_RESOURCE_CACHE)))
+        return value
+
+
+@lru_cache(maxsize=2)
+def _static_model(model_dir: str):
+    """Load the shared dense encoder.
+
+    Require: `model_dir` identifies available model assets.
+    Guarantee: one cached encoder is returned per path.
+    Maintain: the encoder is read-only during retrieval.
+    Assert: model loading errors propagate to startup/request handling.
+    """
+    from model2vec import StaticModel
+    return StaticModel.from_pretrained(model_dir)
+
+
+@lru_cache(maxsize=2)
+def _chunk_tokenizer(tokenizer_json: str):
+    """Parse the shared frozen tokenizer.
+
+    Require: `tokenizer_json` is the serialized tokenizer from a ready BM25 release.
+    Guarantee: return the cached tokenizer for the same definition.
+    Maintain: tokenizer state is read-only during retrieval.
+    Assert: invalid serialization propagates as a build/API error.
+    """
+    return sparse.Tokenizer.from_str(tokenizer_json)
 from ingest_arxiv_sparsevec import query_terms
 
 LOG = logging.getLogger(__name__)
@@ -103,8 +155,8 @@ LOG = logging.getLogger(__name__)
 SEARCH_N, SNIPPET_CHARS, READ_CHARS, MAX_READS = 3, 160, 6000, 2                                    # G8, G13: seeds per query
 HOPS, AGENT_QUERIES, PER_QUERY, HOP_CAP, HOP_NEIGHBOURS = 3, 3, 18, 15, 10                           # G8, G13: the two tunable depths (tried at 1, 2, 3), the sections shown per query (18: 13 dropped the survey section, see G13), the cap per hop
 CATALOGUE_K = 12                                                                                     # G10
-ANSWER_BUDGET_CHARS, MIN_SECTION_CHARS = 270000, 1200                                                # G14: at the maximum 72 sections, allocate 3,750 characters each so the 3,644-character memory taxonomy fits whole
-ANSWER_TOKENS = 2048                                                                              # G22: comparison tables need room beyond the action/summary default
+ANSWER_BUDGET_CHARS, MIN_SECTION_CHARS = 14000, 1200                                                # G14: bound each final-prompt section while preserving a floor for broad subgraphs
+ANSWER_TOKENS = 4096                                                                              # G22: retain the validated completion allowance; live truncation traced to oversized source blocks
 ACTIONS, KEY_ACTIONS = ("READ", "SEARCH", "ANSWER"), ("READ",)
 RRF_K, POOL, SPARSE_POOL, PER_SEED, MAX_CANDIDATES = 60, 100, 144, 5, 12
 CENTRE_K, CLOSEST_K, MIN_MEMBERS = 3, 6, 2      # G7: typical sections of the top 3 communities holding >= 2 subgraph sections, then the 6 subgraph sections nearest the question
@@ -517,6 +569,7 @@ class Explorer:
     def __init__(self, sg: "SectionGraph", got: dict, hops: int = HOPS, per_query: int = PER_QUERY, mode: str = "topup", selected_terms: list[str] | None = None):
         self.sg, self.got, self.ord, self.queries, self.hops, self.per_query, self.mode, self.stats = sg, got, {}, 1, hops, per_query, mode, {}
         self.selected_terms = selected_terms or []
+        self.last_query_text = got["question"]
 
     def tag(self, nodes: list[dict], query: int, text: str) -> list[dict]:
         """G11. Guarantee: `nodes` each tagged with the query number and words that led to it."""
@@ -561,6 +614,7 @@ class Explorer:
     def walk(self, words: str, query: int, masked: set[int]) -> list[dict]:
         """G13. Guarantee: the subgraph of query number `query` as nodes (`pick`'s ords, each tagged with the query and its hop). self.stats[query] = {words, held, pool, masked}."""
         chosen, hop, stats, arms = self.pick(words, masked)
+        self.last_query_text = words
         via = {o: "found by searching '%s'" % words if hop[o] == 0 else "vector edge, hop %d from a section found by '%s'" % (hop[o], words) for o in chosen}
         self.stats[query] = {"words": words} | stats
         return self.tag([{**n, "hop": hop[n["ord"]]} for n in self.nodes(chosen, via, arms["qd"], arms["col"])], query, words)
@@ -613,10 +667,14 @@ class SectionGraph:
     """
 
     def __init__(self, conn, tag: str = "xpa", model_dir: str | None = None, exclude_genre: bool = False,
-                 chunk_label: str = "arxiv_sect_bpe", bm25_conn=None, graph_backend: str = "sql"):
+                 chunk_label: str = "arxiv_sect_bpe", bm25_conn=None, graph_backend: str = "sql",
+                 graph_build_id: int | None = None, chunk_build_id: int | None = None):
         if graph_backend not in {"sql", "age"}:
             raise ValueError("graph_backend must be 'sql' or 'age'")
-        live = st.live_build(conn, tag)
+        live = ((row[0], row[1]) if (row := conn.execute(
+            "SELECT build_id, params FROM sect_build WHERE build_id=%s AND tag=%s",
+            (int(graph_build_id), tag),
+        ).fetchone()) else None) if graph_build_id is not None else st.live_build(conn, tag)
         assert live is not None, "no live sect_build for tag %r: run python -u src\\section_store.py --tag %s" % (tag, tag)
         self.conn, self.bm25_conn, (self.build, self.params), self.exclude_genre = conn, bm25_conn or conn, live, exclude_genre
         self.graph_backend = graph_backend
@@ -625,7 +683,14 @@ class SectionGraph:
             if counts is None:
                 raise RuntimeError(f"section build {self.build} disappeared during AGE initialization")
             age_graph.require_graph(conn, self.build, int(counts[0]), int(counts[1]))
-        chunk_live = sparsevec.live_build(self.bm25_conn, chunk_label)
+        if chunk_build_id is None:
+            chunk_live = sparsevec.live_build(self.bm25_conn, chunk_label)
+        else:
+            row = self.bm25_conn.execute(
+                "SELECT build_id, n_chunks, params FROM lex_build WHERE label=%s AND build_id=%s AND ready",
+                (chunk_label, int(chunk_build_id)),
+            ).fetchone()
+            chunk_live = None if row is None else (row[0], row[1], row[2])
         assert chunk_live is not None, "no live BPE chunk build for %r: rebuild it with --label %s --bpe 10000" % (chunk_label, chunk_label)
         self.chunk_build, self.chunk_count, self.chunk_params = chunk_live
         assert self.chunk_params.get("source_graph_build") == self.build, \
@@ -634,11 +699,15 @@ class SectionGraph:
         assert chunk_tokenizer.get("kind") == "bpe" and chunk_tokenizer.get("json"), \
             "live %s build has no frozen BPE tokenizer; rebuild it with the current ingest script" % chunk_label
         self.chunk_label = chunk_label
-        self.chunk_tokenizer = sparse.Tokenizer.from_str(chunk_tokenizer["json"])
+        self.chunk_tokenizer = _chunk_tokenizer(chunk_tokenizer["json"])
         self.chunk_dim = int(self.chunk_params["bm25"]["dim"])
         # PostgreSQL vocabulary columns are 1-based; query_terms and _literal use zero-based Python columns.
-        self.chunk_vocab = {piece: (col - 1, float(idf)) for col, piece, idf in self.bm25_conn.execute(
-            "SELECT col, piece, idf FROM lex_build_vocab WHERE build_id = %s ORDER BY col", (self.chunk_build,)).fetchall()}
+        self.chunk_vocab = _cached_release_resource(
+            ("vocab", chunk_label, self.chunk_build),
+            lambda: {piece: (col - 1, float(idf)) for col, piece, idf in self.bm25_conn.execute(
+                "SELECT col, piece, idf FROM lex_build_vocab WHERE build_id = %s ORDER BY col",
+                (self.chunk_build,)).fetchall()},
+        )
         chunk_cols = {col for col, _ in self.chunk_vocab.values()}
         assert len(self.chunk_vocab) == self.chunk_dim and chunk_cols == set(range(self.chunk_dim)) \
             and all(np.isfinite(idf) for _, idf in self.chunk_vocab.values()), \
@@ -646,11 +715,17 @@ class SectionGraph:
         self.chunk_col = {piece: col for piece, (col, _) in self.chunk_vocab.items()}
         self.chunk_idf = np.asarray([idf for _, (_, idf) in
                                     sorted(self.chunk_vocab.items(), key=lambda item: item[1][0])], np.float32)
-        self.chunk_section_ord = {(doc_id, section_idx): ord_ for ord_, doc_id, section_idx in conn.execute(
-            "SELECT ord, doc_id, section_idx FROM sect_node WHERE build_id = %s", (self.build,)).fetchall()}
-        bm25_keys = {(doc_id, section_idx) for doc_id, section_idx in self.bm25_conn.execute(
-            "SELECT DISTINCT doc_id, section_idx FROM lex_chunk_meta WHERE label = %s AND build_id = %s",
-            (chunk_label, self.chunk_build)).fetchall()}
+        self.chunk_section_ord = _cached_release_resource(
+            ("section-keys", self.build),
+            lambda: {(doc_id, section_idx): ord_ for ord_, doc_id, section_idx in conn.execute(
+                "SELECT ord, doc_id, section_idx FROM sect_node WHERE build_id = %s", (self.build,)).fetchall()},
+        )
+        bm25_keys = _cached_release_resource(
+            ("bm25-keys", chunk_label, self.chunk_build),
+            lambda: {(doc_id, section_idx) for doc_id, section_idx in self.bm25_conn.execute(
+                "SELECT DISTINCT doc_id, section_idx FROM lex_chunk_meta WHERE label = %s AND build_id = %s",
+                (chunk_label, self.chunk_build)).fetchall()},
+        )
         graph_keys = set(self.chunk_section_ord)
         missing_keys = graph_keys - bm25_keys
         self.bm25_coverage = {"graph_sections": len(graph_keys), "bm25_sections": len(bm25_keys),
@@ -658,11 +733,18 @@ class SectionGraph:
                               "unmatched_bm25_sections": len(bm25_keys - graph_keys)}
         assert not missing_keys, "BM25 metadata is missing %d active graph sections; rebuild from the live section build" % len(missing_keys)
         self.mu = np.asarray(self.params["mu"], np.float32)
-        from model2vec import StaticModel
-        self.model = StaticModel.from_pretrained(model_dir or os.path.expanduser("~/models/m2v-jina-v5-nano-256"))
-        self.genre = {r[0] for r in conn.execute("SELECT cid FROM sect_community WHERE build_id = %s AND genre_flag", (self.build,)).fetchall()} if exclude_genre else set()
+        self.model = _static_model(os.path.expanduser(model_dir or "~/models/m2v-jina-v5-nano-256"))
+        self.genre = (_cached_release_resource(
+            ("genre", self.build),
+            lambda: frozenset(r[0] for r in conn.execute(
+                "SELECT cid FROM sect_community WHERE build_id = %s AND genre_flag", (self.build,)).fetchall()),
+        ) if exclude_genre else set())
         self.V = np.asarray(self.params["genre_axes"], np.float64) if self.params.get("genre_axes") else None       # G6: the genre axes the dense arm projects out, when the build holds them
-        self.small = {r[0] for r in conn.execute("SELECT cid FROM sect_community WHERE build_id = %s AND size < 2", (self.build,)).fetchall()}      # G3: a community of one section is never a candidate (408 of 823 on the xpa map)
+        self.small = _cached_release_resource(
+            ("small-communities", self.build),
+            lambda: frozenset(r[0] for r in conn.execute(
+                "SELECT cid FROM sect_community WHERE build_id = %s AND size < 2", (self.build,)).fetchall()),
+        )  # Single-section communities are not retrieval candidates.
         self._community_terms = None
 
     def neighbours(self, seeds: list[int], per_seed: int) -> dict[int, list[dict]]:
@@ -946,14 +1028,76 @@ def subgraph_order(nodes: dict[str, dict], read: dict[str, str], centre: dict[in
 
 
 def answer_chars(n_sections: int, budget: int = ANSWER_BUDGET_CHARS) -> int:
-    """G14. Guarantee: the characters each section may take in the final prompt: READ_CHARS (6000) while the whole fits `budget`, else the budget shared evenly, never below MIN_SECTION_CHARS; the
-    prompt says so on every section it cuts (G5), so the cut is never silent."""
+    """Bound each final-prompt source block while retaining the whole traversal inventory.
+
+    Args:
+        n_sections: Number of sections included in final synthesis.
+        budget: Shared character budget across those section blocks.
+
+    Returns:
+        Per-section character cap, bounded by the configured floor and READ_CHARS ceiling.
+
+    Require: `n_sections` is zero or positive and `budget` is positive.
+    Guarantee: each source block is cut visibly by `sections_block` when over the cap.
+    Maintain: the evidence list retains every section; only prompt text is shortened.
+    Assert: invalid section counts or budgets fail at the caller boundary.
+    """
+    assert n_sections >= 0 and budget > 0
     return max(MIN_SECTION_CHARS, min(READ_CHARS, budget // max(n_sections, 1)))
+
+
+def render_query_community_map(sg: SectionGraph, result: dict, base_path: str, output_path: str) -> str:
+    """Render the current retrieval result on its pinned corpus UMAP.
+
+    Require: result contains retrieval, accepted global communities, traversal, and evidence ordinals.
+    Guarantee: return a PNG with this query panel above the unchanged three-example map.
+    Maintain: coordinates, labels, summaries, and section rows come from `sg.build`.
+    Assert: every ordinal drawn has metadata in the same build snapshot.
+    Called by: `agent_answer` after global relevance and traversal are complete.
+    Depends on: `section_store`, `section_query_panel`, and the request-local graph connection.
+
+    Args:
+        sg: Request-local graph with a pinned build and open database connection.
+        result: Query panel contract consumed by `section_query_panel`.
+        base_path: Static UMAP and three-example image.
+        output_path: Unique image destination owned by this API request.
+
+    Returns:
+        Absolute path to the request-specific PNG.
+
+    Raises:
+        KeyError: A referenced ordinal or community lacks metadata in the pinned build.
+        OSError: The base image cannot be read or the output cannot be written.
+    """
+    import section_query_panel as panel
+    import section_store as store
+
+    ords = set(result["seeds"])
+    ords.update(row["ord"] for row in result.get("subgraph", []))
+    ords.update(row["ord"] for row in result.get("evidence", []))
+    ords.update(node["ord"] for node in result.get("nodes", []))
+    rows = {ord_: {"doc_id": doc_id, "section_idx": section_idx, "section_title": title, "community": community}
+            for ord_, doc_id, section_idx, title, community in sg.conn.execute(
+                "SELECT ord, doc_id, section_idx, section_title, community FROM sect_node "
+                "WHERE build_id = %s AND ord = ANY(%s)", (sg.build, sorted(ords))
+            ).fetchall()}
+    cids = {cid for cid, _ in result.get("partials", [])}
+    cids.update(row["cid"] for row in (result.get("traversal") or {}).get("by_community", []))
+    summaries = store.summaries(sg.conn, sg.build, sorted(cids)) if cids else {}
+    communities = {cid: {"title": row["title"], "size": row["size"]} for cid, row in summaries.items()}
+    titles = store.paper_titles(sg.conn, sorted({row["doc_id"] for row in rows.values()}))
+    points = np.asarray(sg.conn.execute(
+        "SELECT x, y, community FROM sect_node WHERE build_id = %s ORDER BY ord", (sg.build,)
+    ).fetchall(), dtype=np.float64)
+    assert len(points) > 0 and len(rows) == len(ords)
+    return panel.render_request_map(base_path, output_path, result, rows, communities,
+                                    points[:, :2], points[:, 2].astype(int), titles=titles)
 
 
 def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, agent_model: str | None = None,
                  catalogue_mode: str = "sample", hops: int = HOPS, queries: int = AGENT_QUERIES, per_query: int = PER_QUERY, selected_terms: list[str] | None = None,
-                 deadline: float | None = None) -> dict:
+                 deadline: float | None = None, community_map_image: str | None = None,
+                 community_map_output: str | None = None, community_map_question: str | None = None) -> dict:
     """Investigate the question and compare its evidence for the API's agent endpoint.
 
     Args:
@@ -970,6 +1114,9 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
         per_query: Sections exposed per search.
         selected_terms: Validated community terms used by lexical ranking.
         deadline: Absolute monotonic deadline shared across every model call.
+        community_map_image: Optional static UMAP and three-example base image.
+        community_map_output: Optional unique output path for the request-specific composite image.
+        community_map_question: Optional original user wording when history resolution rewrites retrieval text.
 
     Returns:
         Retrieval and synthesis plus agent trace, traversal, and evidence keys. Agent-read sections
@@ -979,6 +1126,9 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
         TimeoutError: The shared request budget expires.
         ValueError: An internal model returns unusable task text.
         urllib.error.HTTPError: The upstream textual model request fails.
+
+    Called by: `arxiv_rag_api.agent_ep` and the offline query-panel generator.
+    Depends on: `SectionGraph`, the selected generation model, and optional local map assets.
     """
     import zlib
     import summarize_clusters as scz
@@ -990,9 +1140,17 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
     glob = global_view(sg, got, model, deadline=deadline)
     LOG.info("Graph stage=global elapsed=%.2fs passing=%d", time.monotonic() - started,
              sum(row["score"] >= glob["section_threshold"] for row in glob["section_scores"]))
+    if community_map_image and not community_map_output:
+        raise ValueError("community_map_output is required when request-specific map synthesis is enabled")
     if glob["question_rejected"]:                    # G15: no agent, no evidence, no answer
-        return {**got, **glob, "final": glob["question_rejected"], "evidence": [], "traversal": None,
-                "agent": {"nodes": {}, "read": {}, "trace": [], "stop": "rejected", "shown": []}}
+        rejected = {**got, **glob, "final": glob["question_rejected"], "evidence": [], "traversal": None,
+                    "agent": {"nodes": {}, "read": {}, "trace": [], "stop": "rejected", "shown": []}}
+        if community_map_image:
+            render_query_community_map(sg, {**rejected, "question": community_map_question or question,
+                                            "retrieval_question": question if community_map_question and community_map_question != question else None,
+                                            "nodes": [], "map_context_only": True},
+                                       community_map_image, community_map_output)
+        return rejected
     ex = Explorer(sg, got, hops, per_query, selected_terms=got["selected_terms"])
     run = run_agent(question, glob["global_answer"], ex.initial(), ex, lambda p: scz.chat(agent_model, p, deadline=deadline)["content"], queries,
                     catalogue=None if catalogue_mode == "none" else st.community_catalogue(sg.conn, sg.build), seed=zlib.crc32(question.encode()), mode=catalogue_mode,
@@ -1011,6 +1169,31 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
     items = [{"key": o["key"], "ord": o["ord"], "community": lab[o["ord"]], "role": o["role"],
               "text": run["read"][o["key"]] if o["role"] == "read by the agent" else text[o["ord"]]["text"]} for o in order]
     LOG.info("Graph stage=traversal elapsed=%.2fs sections=%d stop=%s", time.monotonic() - started, len(items), run["stop"])
-    final = keep_grounded_sentences(scz.chat(model, answer_prompt(question, glob["global_answer"], items, answer_chars(len(items))), deadline=deadline, max_tokens=ANSWER_TOKENS)["content"], items)
+    final_prompt = answer_prompt(question, glob["global_answer"], items, answer_chars(len(items)))
+    image_path = None
+    if community_map_image:
+        map_result = {**got, **glob, "question": community_map_question or question,
+                      "retrieval_question": question if community_map_question and community_map_question != question else None,
+                      "final": "", "evidence": items,
+                      "traversal": traversal, "nodes": [
+                          {"ord": node["ord"], "key": key, "hop": node["hop"], "query": node.get("query", 1),
+                           "words": node.get("query_text", "")}
+                          for key, node in run["nodes"].items()
+                      ], "shown_communities": sum(len(batch) for batch in run["shown"]),
+                      "map_context_only": True}
+        image_path = render_query_community_map(sg, map_result, community_map_image, community_map_output)
+        final_prompt += (
+            "\n\nAttached visual context: its top panel is generated from this request's actual question, "
+            "retrieval, accepted global communities, and live global community summary. The lower corpus "
+            "map and three example panels are stable reference context. If the panel distinguishes the "
+            "submitted question from retrieval wording, the summary corresponds to that retrieval wording. "
+            "Read the top panel as a visual "
+            "summary of this query's global result and graph location, not as source evidence; base factual "
+            "claims and citations only on the retrieved source sections above."
+        )
+    final = keep_grounded_sentences(scz.chat(
+        model, final_prompt, deadline=deadline, max_tokens=ANSWER_TOKENS,
+        image_path=image_path, retry_truncated=True,
+    )["content"], items)
     LOG.info("Graph stage=complete elapsed=%.2fs evidence=%d", time.monotonic() - started, len(items))
     return {**got, **glob, "final": final, "agent": run, "traversal": traversal, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items]}

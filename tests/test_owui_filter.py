@@ -4,6 +4,8 @@
 |---|---|---|---|
 | TOGGLE | Verify the filter advertises per-chat user control. | [mandatory] | T1 |
 | REQUEST | Mock `/agent` and verify inlet augmentation and selected-model forwarding. | [mandatory] | T1 |
+| BACKEND | Verify selected SQL/AGE backend propagation and response contract. | [mandatory] | T9 |
+| MAP | Verify optional map request, response validation, and visible image rendering. | [mandatory] | T10 |
 | STATUS | Verify progress, evidence counts, and visible errors before generation. | [mandatory] | T4 |
 | BYPASS | Verify task prompts and duplicate inlet calls do not invoke the agent twice. | [mandatory] | T2 |
 | RENDER | Verify literal source text precedes commentary in legacy content and client output. | [mandatory] | T3, T5, T6 |
@@ -11,11 +13,13 @@
 T1 The fixture supplies the `arxiv_rag_api.AgentRequest` report shape with passage text on evidence rows.
 T2 The inlet marker is request-local; outlet never calls the agent endpoint.
 T3 Labels and TOON cells may contain quotes, brackets, hashes, commas, colons, and empty values.
-T4 Filter R5/R6 require pending/terminal events, a 600-second default, and errors with or without an emitter.
+T4 Filter R5/R6 require pending/terminal events, a 480-second API cap plus 10-second delivery budget, and errors with or without an emitter.
 T5 Filter R10 preserves source citations/HTML/code fences, displays context with empty model output, and never duplicates it.
 T6 Filter R11 synchronizes rendered content into the client-visible output_text while preserving reasoning/tool records.
 T7 Filter R12 groups canonical papers without discarding variants; R13 retains comparison guidance and active-term diagnostics only.
 T8 Filter R14 displays report.final rather than another generated interpretation; the selected model remains forwarded to the pipeline.
+T9 Unified Function R18 sends an API deadline in 5..480 seconds and sets HTTP timeout to that deadline plus 10 seconds; R15 matches the selected backend.
+T10 R21 requests the map by default, validates availability/inclusion, renders its API URL, and permits explicit opt-out.
 
 Preconditions: Python, pytest, httpx, and pydantic are installed; no network or database is used.
 Failure modes: any contract drift between the filter and the repository search response fails here.
@@ -29,11 +33,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import owui_filter
-import owui_filter_age
 
 
 def agent_report():
     return {
+        "answer_kind": "retrieval",
+        "graph_backend": "age",
+        "community_map_available": True,
+        "community_map_included": True,
         "question": "question",
         "build": 42,
         "final": "Grounded answer [arxiv/2401_00001#4] [c7].",
@@ -135,26 +142,62 @@ def test_filter_inlet_uses_latest_user_turn_and_preserves_the_selected_model():
     assert request_metadata["_arxiv_retrieval_report"]["evidence"][0]["text"] == "Evidence text"
 
 
-def test_age_filter_requests_and_requires_the_age_backend():
+def test_unified_filter_selects_backend_and_rejects_a_mismatched_response():
     FakeClient.calls = []
+    FakeClient.timeouts = []
     FakeClient.payload = agent_report() | {"graph_backend": "age"}
-    pipeline = owui_filter_age.Filter()
+    pipeline = owui_filter.Filter()
     body = {"model": "selected-model", "messages": [{"role": "user", "content": "Latest question"}]}
 
-    with patch.object(owui_filter_age.httpx, "AsyncClient", FakeClient):
+    with patch.object(owui_filter.httpx, "AsyncClient", FakeClient):
         asyncio.run(pipeline.inlet(body, __metadata__={}))
 
     assert FakeClient.calls[0][1]["json"]["graph_backend"] == "age"
     assert FakeClient.calls[0][1]["json"]["answer_kind"] == "auto"
+    assert FakeClient.calls[0][1]["json"]["include_community_map"] is True
+    assert FakeClient.calls[0][1]["json"]["timeout_seconds"] == 480.0
+    assert FakeClient.timeouts == [490.0]
 
     FakeClient.calls = []
+    FakeClient.timeouts = []
     FakeClient.payload = agent_report() | {"graph_backend": "sql"}
-    with patch.object(owui_filter_age.httpx, "AsyncClient", FakeClient):
+    with patch.object(owui_filter.httpx, "AsyncClient", FakeClient):
         with pytest.raises(RuntimeError, match="AGE backend confirmation"):
             asyncio.run(pipeline.inlet({"messages": [{"role": "user", "content": "Another question"}]}, __metadata__={}))
 
+    assert FakeClient.calls[0][1]["json"]["timeout_seconds"] == 480.0
+    assert FakeClient.timeouts == [490.0]
 
-def test_age_filter_polls_global_tally_without_claiming_age_traversal():
+    FakeClient.calls = []
+    FakeClient.payload = agent_report() | {"graph_backend": "sql"}
+    pipeline = owui_filter.Filter()
+    pipeline.valves.graph_backend = "sql"
+    with patch.object(owui_filter.httpx, "AsyncClient", FakeClient):
+        asyncio.run(pipeline.inlet({"messages": [{"role": "user", "content": "SQL request"}]}, __metadata__={}))
+    assert FakeClient.calls[0][1]["json"]["graph_backend"] == "sql"
+
+
+def test_unified_filter_can_disable_map_context_and_rendering():
+    FakeClient.calls = []
+    FakeClient.payload = agent_report() | {"community_map_available": False, "community_map_included": False}
+    pipeline = owui_filter.Filter()
+    pipeline.valves.include_community_map = False
+    body = {"messages": [{"role": "user", "content": "Text-only query"}]}
+    metadata = {}
+    with patch.object(owui_filter.httpx, "AsyncClient", FakeClient):
+        asyncio.run(pipeline.inlet(body, __metadata__=metadata))
+    assert FakeClient.calls[0][1]["json"]["include_community_map"] is False
+    assert "community_map_url" not in metadata["_arxiv_retrieval_report"]
+
+
+def test_rendered_retrieval_contains_repository_map_link_and_scope_disclosure():
+    report = agent_report() | {"community_map_url": "http://graph.example/community-map.png"}
+    rendered = owui_filter.Filter._render_visible_retrieval(report)
+    assert "![Repository-generated UMAP map with three example query panels](http://graph.example/community-map.png)" in rendered
+    assert "does not show this query's route or serve as evidence" in rendered
+
+
+def test_unified_filter_polls_global_tally_without_claiming_graph_traversal():
     class AggregateClient(FakeClient):
         async def post(self, url, **kwargs):
             self.calls.append((url, kwargs))
@@ -180,8 +223,8 @@ def test_age_filter_polls_global_tally_without_claiming_age_traversal():
     AggregateClient.calls = []
     body = {"model": "selected-model", "messages": [{"role": "user", "content": "How many papers discuss graph attention?"}]}
     metadata = {}
-    with patch.object(owui_filter_age.httpx, "AsyncClient", AggregateClient):
-        asyncio.run(owui_filter_age.Filter().inlet(body, __metadata__=metadata))
+    with patch.object(owui_filter.httpx, "AsyncClient", AggregateClient):
+        asyncio.run(owui_filter.Filter().inlet(body, __metadata__=metadata))
     report = metadata["_arxiv_retrieval_report"]
     assert report["answer_kind"] == "semantic_aggregate"
     assert "4.5 of 10" in report["final"]
@@ -286,7 +329,7 @@ def test_status_counts_only_evidence_and_emits_once(evidence_count):
         asyncio.run(pipeline.inlet(body, __event_emitter__=emitter))
     events = [call.args[0] for call in emitter.await_args_list]
     assert len(FakeClient.calls) == 1
-    assert FakeClient.timeouts[-1] == 600.0
+    assert FakeClient.timeouts[-1] == 490.0
     assert events[0] == {"type": "status", "data": {"description": "Searching arXiv graph…", "done": False}}
     assert len(events) == 2
     assert events[-1]["data"]["done"] is True
@@ -316,7 +359,7 @@ def test_retrieval_failure_stops_generation(failure, with_emitter):
     expected = {
         "timeout": "timed out after 600 seconds",
         "http": "HTTP 502: provider unavailable",
-        "schema": "missing final answer, sections, or evidence",
+        "schema": "missing final answer, AGE backend confirmation, sections, or evidence",
     }[failure]
     with patch.object(owui_filter.httpx, "AsyncClient", FailingClient):
         with pytest.raises(RuntimeError) as caught:
@@ -577,6 +620,21 @@ def test_outlet_synchronizes_client_visible_structured_output(output):
     assert final_message["content"][0] == {"type": "output_text", "text": assistant["content"]}
     assert assistant["output"][0] == preserved
     assert "#### Passage:" in final_message["content"][0]["text"]
+    once = copy.deepcopy(assistant)
+    asyncio.run(pipeline.outlet(body, __metadata__=metadata))
+    assert assistant == once
+
+
+def test_outlet_creates_client_visible_structured_output_when_missing():
+    """R11. Guarantee: a legacy assistant content string gains a synchronized client output record."""
+    body = {"messages": [{"role": "assistant", "content": "Commentary"}]}
+    metadata = {"_arxiv_retrieval_report": agent_report()}
+    pipeline = owui_filter.Filter()
+    asyncio.run(pipeline.outlet(body, __metadata__=metadata))
+    assistant = body["messages"][0]
+    rendered = assistant["content"]
+    assert assistant["output"][-1]["content"][0] == {"type": "output_text", "text": rendered}
+    assert "#### Passage:" in rendered and "### Model commentary" in rendered
     once = copy.deepcopy(assistant)
     asyncio.run(pipeline.outlet(body, __metadata__=metadata))
     assert assistant == once

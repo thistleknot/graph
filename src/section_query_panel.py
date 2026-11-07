@@ -1,8 +1,13 @@
-"""section_query_panel.py -- the three-question strip at the bottom of the section map graphic: per question, the map with the subgraph lit and the GLOBAL answer beside the SUBGRAPH list.
+"""| Stage | Mechanism | Tag | Ref |
+|---|---|---|---|
+| EXAMPLE PANELS | Render the stable three-question map strip used as corpus context. | [mandatory] | P1-P6 |
+| REQUEST PANEL | Render the active question, accepted communities, retrieval footprint, and global summary above the examples. | [optional] | P7 |
+| COMPOSE | Stack the request panel over the unchanged base map and examples into a request-owned PNG. | [optional] | P7 |
+
+section_query_panel.py -- query-context panels on the corpus UMAP.
 
 Spec: operator 2026-10-07 ("where are the query examples we used to have at the bottom of the graphic? We should be showing the global community summary along with the subgraph per
-query (we had 3 queries before)"; the earlier graphic is .tmp/three_questions.png, "One corpus map - three questions - the region that answers lights up"). Task: playbook.md T172.
-No other governing spec.
+query (we had 3 queries before)"; the earlier graphic is .tmp/three_questions.png, "One corpus map - three questions - the region that answers lights up"). Current request-map contract: `.spec/specs/apache-age-retrieval/design.md`.
 
     python -u src\\section_query_panel.py [--tag xpa] [--base .tmp/sections_xpa_labelled_community_map.png] [--from-json]
 
@@ -27,14 +32,17 @@ P3  (operator 2026-10-08: "update the bottom queries based on these hops and sho
     per query (the question is query 1) with each section's hop, and the map lights each agent query in its own colour. A result without a traversal renders as before.
 P5  (operator 2026-10-09: "all sections in subgraph should be seen") WHEN a result's nodes carry their query, the SUBGRAPH list is every section the traversal saw, one group per query, query 1
     (the question) first, each line its hop and ▸ when the LLM was given it; the count in the heading is the traversal's, not the first retrieval's.
+P7  WHEN the API supplies one completed retrieval result, the request panel SHALL render that exact question, accepted global communities, retrieved sections, and actual global summary over the pinned corpus UMAP, then stack it above the unchanged three-example map. IF the question is rejected, THEN label it rejected and do not tint any community as an answer. The output SHALL be the PNG used by synthesis and Open WebUI.
 """
 from __future__ import annotations
 
 import argparse
+from io import BytesIO
 import json
 import os
 import sys
 import textwrap
+from pathlib import Path
 
 import numpy as np
 
@@ -68,6 +76,8 @@ def column_lines(res: dict, rows: dict, comm: dict, titles: dict[str, str] | Non
         return [("b", ln) for para in text.split("\n") for ln in (textwrap.wrap(para, WRAP) or [""])]
 
     out = []
+    if res.get("map_context_only"):
+        out.append(("k", "MAP: shaded = accepted global communities; red stars = seeds; orange = graph neighbours; colored dots = agent searches"))
     who = [c for c, _ in res["partials"]]
     best_by_community: dict[int, float] = {}
     if "section_scores" in res:
@@ -90,6 +100,12 @@ def column_lines(res: dict, rows: dict, comm: dict, titles: dict[str, str] | Non
     if res.get("question_rejected"):                 # G15: no section passed the cross-encoder check: no global view, no answer, no fallback
         out.append(("h", "QUESTION REJECTED"))
         out += wrapped(res["question_rejected"])
+        if res.get("retrieval_question"):
+            out.append(("k", "retrieval wording: " + res["retrieval_question"]))
+    elif res.get("map_context_only"):
+        if res.get("retrieval_question"):
+            out.append(("k", "retrieval wording: " + res["retrieval_question"]))
+        out += wrapped(res["global_answer"].strip() or "(no community summary bore on the question)")
     else:
         out += wrapped(res["global_answer"].strip() or "(no community summary bore on the question)")
         out.append(("h", "ANSWER  - LLM over question + global summary + ▸ ◆ sections"))
@@ -191,6 +207,8 @@ def draw_strip(results: list[dict], rows_all: list[dict], comm_all: list[dict], 
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_color("#999999")
+        if r.get("map_context_only"):
+            fig.text(x0, 1 - 0.06 / h, "LIVE QUERY — GLOBAL COMMUNITY VIEW", fontsize=12, fontweight="bold", va="top", color="#8b0000")
         for t, ln in enumerate(title_lines(r["question"])):                                    # P6: the question wrapped inside its own column
             fig.text(x0, 1 - (0.18 + t * TITLE_LINE_IN) / h, ln, fontsize=12, fontweight="bold", va="top")
         y = 1 - (head / h) - map_h - 0.12 / h
@@ -199,6 +217,58 @@ def draw_strip(results: list[dict], rows_all: list[dict], comm_all: list[dict], 
                      family="monospace" if style == "k" else "sans-serif", va="top", color="#8b0000" if style == "h" else "black")
             y -= (LINE_IN * (1.35 if style == "h" else 1.0)) / h
     return fig
+
+
+def render_request_map(base_path: str, output_path: str, result: dict, rows: dict, communities: dict,
+                       XY: np.ndarray, lab: np.ndarray, titles: dict[str, str] | None = None) -> str:
+    """Render one live query panel above the stable corpus map and its three examples.
+
+    Require: `result` is the completed query's panel contract; row ordinals align with `XY` and `lab`.
+    Guarantee: `output_path` contains the query-specific panel followed by the unchanged base PNG.
+    Maintain: the base example map is read only; community highlights come only from this result's partials.
+    Assert: the output is a readable PNG before returning its path.
+    Called by: `section_graphrag.render_query_community_map` for enabled `/agent` retrievals.
+    Depends on: `draw_strip`, Matplotlib Agg, Pillow, and request-matched section metadata.
+
+    Args:
+        base_path: Generated static UMAP and three example panels.
+        output_path: Unique request-owned PNG destination.
+        result: Query result accepted by `column_lines` and `draw_strip`.
+        rows: Section metadata keyed by ordinal for every section in the result.
+        communities: Summary title and size keyed by community ID.
+        XY: UMAP coordinates in ordinal order.
+        lab: Community ID in ordinal order.
+        titles: Optional paper titles keyed by document ID.
+
+    Returns:
+        Absolute path to the composite PNG.
+
+    Raises:
+        OSError: The base image cannot be read or the request PNG cannot be written.
+        KeyError: A result section or accepted community lacks its required metadata.
+    """
+    from PIL import Image
+    import matplotlib.pyplot as plt
+
+    Image.MAX_IMAGE_PIXELS = None
+    base = Image.open(base_path).convert("RGB")
+    fig = draw_strip([result], [rows], [communities], XY, lab, base.width / 100, dpi=100, titles=titles)
+    buffer = BytesIO()
+    try:
+        fig.savefig(buffer, format="png", dpi=100)
+    finally:
+        plt.close(fig)
+    buffer.seek(0)
+    strip = Image.open(buffer).convert("RGB")
+    composite = Image.new("RGB", (base.width, strip.height + base.height), "white")
+    composite.paste(strip, (0, 0))
+    composite.paste(base, (0, strip.height))
+    destination = Path(output_path).resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    composite.save(destination, format="PNG")
+    with Image.open(destination) as check:
+        assert check.format == "PNG" and check.size == composite.size
+    return str(destination)
 
 
 def main() -> None:

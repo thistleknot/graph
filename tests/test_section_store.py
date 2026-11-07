@@ -29,6 +29,43 @@ import section_store as st
 import age_graph
 
 
+def test_serving_release_pins_and_replaces_one_graph_bm25_pair():
+    class Row:
+        def __init__(self, value):
+            self.value = value
+
+        def fetchone(self):
+            return self.value
+
+    class Connection:
+        def __init__(self, graph_exists=True):
+            self.graph_exists = graph_exists
+            self.release = None
+            self.writes = []
+
+        def execute(self, query, params):
+            if "SELECT 1 FROM sect_build" in query:
+                return Row((1,) if self.graph_exists else None)
+            if "INSERT INTO sect_serving_release" in query:
+                self.release = (params[1], params[2], params[3])
+                self.writes.append(self.release)
+            if "SELECT graph_build_id, bm25_label" in query:
+                return Row(self.release)
+            return Row(None)
+
+    conn = Connection()
+    st.publish_serving_release(conn, "xpa", 31, "arxiv_sect_bpe", 9)
+    assert st.serving_release(conn, "xpa") == (31, "arxiv_sect_bpe", 9)
+    st.publish_serving_release(conn, "xpa", 32, "arxiv_sect_bpe", 10)
+    assert st.serving_release(conn, "xpa") == (32, "arxiv_sect_bpe", 10)
+    assert conn.writes == [(31, "arxiv_sect_bpe", 9), (32, "arxiv_sect_bpe", 10)]
+
+    missing = Connection(graph_exists=False)
+    with pytest.raises(RuntimeError, match="missing graph build"):
+        st.publish_serving_release(missing, "xpa", 99, "arxiv_sect_bpe", 11)
+    assert missing.writes == []
+
+
 def test_or_query_ors_the_words_once_and_drops_punctuation():
     assert st.or_query("How does GRPO remove the value-function? GRPO!") == "how | does | grpo | remove | the | value | function"
     assert st.or_query("?? 1 -") == ""
@@ -40,8 +77,9 @@ def test_vec_literal():
 
 def test_legacy_build_scoped_dense_rows_migrate_to_global_record_id_bridge(conn):
     schema = "pytest_dense_migration"
+    conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
     conn.execute(f"CREATE SCHEMA {schema}")
-    conn.execute(f"SET LOCAL search_path TO {schema}, public")
+    conn.execute(f"SET search_path TO {schema}, public")
     conn.execute("CREATE TABLE sect_build (build_id bigint PRIMARY KEY, tag text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), live boolean NOT NULL, n_nodes int, n_edges int, n_communities int, params jsonb NOT NULL DEFAULT '{}')")
     conn.execute("CREATE TABLE sect_node (build_id bigint NOT NULL REFERENCES sect_build, ord int NOT NULL, doc_id text NOT NULL, section_idx int NOT NULL, section_title text, community int NOT NULL, x real, y real, genre_frac real, text text NOT NULL, tsv tsvector, PRIMARY KEY(build_id,ord))")
     conn.execute("CREATE TABLE sect_embedding (build_id bigint NOT NULL, record_id int NOT NULL, emb vector(256) NOT NULL, emb_b vector(256), PRIMARY KEY(build_id,record_id))")

@@ -9,6 +9,7 @@
 | STORE | Persist tokenizer, IDF, metadata, sample provenance, and narrow sparse vectors to PostgreSQL. | [mandatory] | R5 |
 | PUBLISH | Validate all generation rows, then atomically make it live. | [mandatory] | R6 |
 | MEASURE | Verify exact-query parity and bounded recall diagnostics when requested. | [opt] | R7 |
+| RELEASE | Advance the graph database serving pointer after candidate validation and source recheck. | [contract] | R8 |
 
 R1 Each chunk preserves its live graph `(doc_id, section_idx)` key; sections never merge.
 R2 The sample materialized view is deterministic for a source corpus and seed; smaller corpora use all rows.
@@ -17,6 +18,7 @@ R4 Sample df is rounded after scaling by population/sample size and clamped to [
 R5 The graph DB supplies source sections; `ARXIV_BM25_DSN` owns BM25 artifacts. The tokenizer and source graph build are frozen in `lex_build`.
 R6 A failed/incomplete build SHALL remain non-live; a completed build has exactly one sparse vector per metadata row, including empty encodings.
 R7 Defaults are sample=80k, BPE=10000, k1=1.5, b=0.75, exact sparsevec scan, and top 144 candidates before adjacency reranking.
+R8 The graph database release row is updated only after BM25 validation and a final source-build check; failed candidates leave the prior serving pair addressable.
 
 CLOSED: the prior `.tmp/arxiv_section_chunks.pkl` and existing `arxiv_chunks` database rows are rejected as live sources because their keys do not cover the active graph build. `tsvector` is not a fallback.
 
@@ -430,6 +432,12 @@ def main() -> None:
         if current_graph is None or current_graph[0] != graph_build_id:
             raise RuntimeError("source section build changed during BM25 generation; leaving it unpublished")
     ss.publish_generation(conn, LABEL, build, len(recs), dim)
+    if graph_conn is not None:
+        import section_store as store
+        current_graph = store.live_build(graph_conn, "xpa")
+        if current_graph is None or current_graph[0] != graph_build_id:
+            raise RuntimeError("source section build changed before serving release publication")
+        store.publish_serving_release(graph_conn, "xpa", graph_build_id, LABEL, build)
     log("generation %d validated and published" % build)
 
     if "--no-battery" in sys.argv:

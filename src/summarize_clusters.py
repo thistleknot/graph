@@ -1,18 +1,20 @@
 """| Stage | Mechanism | Tag | Ref |
 |---|---|---|---|
 | PROMPT | Preserve complete exemplars and provenance. | [mandatory] | S1, S2 |
-| CALL | Request textual task output with optional reasoning disabled. | [mandatory] | S3, S6 |
+| CALL | Request text output with reasoning disabled; attach an optional image only for final visual synthesis. | [mandatory] | S3, S6, S8, S9 |
 | BOUND | Share the caller's monotonic deadline across network waits and retries. | [contract] | S6 |
-| CHECK | Reject empty or unfinished completions before downstream parsing. | [mandatory] | S4, S6 |
+| CHECK | Reject empty or unfinished completions before downstream parsing; final synthesis may retry once on another provider after truncation. | [mandatory] | S4, S6, S9 |
 | STORE | Checkpoint community drafts with source keys and usage. | [mandatory] | S5 |
 
 S6 WHEN a caller supplies `deadline`, every attempt and retry SHALL use its remaining budget;
 network waits SHALL be at most 60 seconds. IF output is empty or unfinished, THEN fail explicitly.
 S7 WHEN a caller supplies max_tokens, the client SHALL use that completion allowance;
-otherwise action and summary calls retain 1024 tokens, while final comparative synthesis requests 2048.
+otherwise action and summary calls retain 1024 tokens, while final comparative synthesis requests 4096.
+S8 WHEN `image_path` is supplied, the client SHALL send a user content array containing the full prompt and a base64 image URL; missing, empty, oversized, or unsupported image files SHALL fail before the network call. Without an image path, the text request body SHALL remain unchanged.
+S9 WHEN `retry_truncated` is enabled and a completion ends with `finish_reason=length`, the client SHALL retry once with the returned provider excluded; it SHALL preserve the exact prompt and image and SHALL never return partial content. IF the provider is unknown or the retry is also unfinished, THEN fail explicitly. Other calls SHALL retain their existing one-provider behavior.
 CLOSED: default reasoning plus a 1024-token cap returned empty Qwen actions (31.62s); disabling
 reasoning returned the matched action in 2.52s (2026-10-22). Empty actions are not successful calls.
-Preconditions: OpenRouter credentials and a textual model; failures propagate to the owning caller.
+Preconditions: OpenRouter credentials and a model supporting image input whenever an image path is supplied; failures propagate to the owning caller.
 
 summarize_clusters.py -- an LLM summary per community, from its exemplar chunks, never truncated.
 
@@ -55,6 +57,7 @@ Needs OPENROUTER_API_KEY in the environment (never printed or stored).
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 import os
@@ -66,6 +69,8 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -77,6 +82,53 @@ API = "https://openrouter.ai/api/v1"
 LOG = logging.getLogger(__name__)
 MODEL = "google/gemini-2.5-flash-lite"
 MAX_TOKENS, SEED, MAX_FILL, WORKERS, RETRIES = 1024, 7, 0.90, 8, 4
+MAX_CHAT_IMAGE_BYTES = 12 * 1024 * 1024
+
+
+@lru_cache(maxsize=4)
+def _cached_image_data_url(path: str, modified_ns: int) -> str:
+    """Encode one unchanged local image as a bounded OpenRouter data URL.
+
+    Require: path identifies a supported image whose size and modification time are current.
+    Guarantee: return a complete base64 data URL or raise before any network request.
+    Maintain: the cache key includes modification time so regenerated maps are read again.
+    Assert: bytes are nonempty and no larger than the request image budget.
+    """
+    image_path = Path(path)
+    mime_type = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(image_path.suffix.lower())
+    if mime_type is None:
+        raise ValueError(f"unsupported image type: {image_path.suffix}")
+    image_bytes = image_path.read_bytes()
+    if not image_bytes or len(image_bytes) > MAX_CHAT_IMAGE_BYTES:
+        raise ValueError(f"image size must be between 1 and {MAX_CHAT_IMAGE_BYTES} bytes")
+    valid_signature = (
+        (mime_type == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (mime_type == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
+        or (mime_type == "image/webp" and image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP")
+    )
+    if not valid_signature:
+        raise ValueError(f"image bytes do not match declared type: {image_path.suffix}")
+    return f"data:{mime_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+
+
+def image_data_url(image_path: str | os.PathLike[str]) -> str:
+    """Return the current local image as an OpenRouter-compatible data URL.
+
+    Require: image_path points to an existing PNG, JPEG, or WebP image.
+    Guarantee: return a valid image data URL for the file's current version.
+    Maintain: image bytes remain local until `chat` sends the explicit multimodal request.
+    Assert: the cached file version matches the current modification time.
+
+    Args:
+        image_path: Local image file selected by the caller.
+
+    Returns:
+        A base64 data URL for the image.
+    """
+    path = Path(image_path).resolve(strict=True)
+    if not path.is_file():
+        raise ValueError(f"image path is not a file: {path}")
+    return _cached_image_data_url(str(path), path.stat().st_mtime_ns)
 
 PROMPT = """You label clusters of text chunks taken from a corpus of research papers (mostly arXiv) and a few books.
 
@@ -192,14 +244,17 @@ def context_length_of(model: str) -> int:
     raise SystemExit("model %r is not on OpenRouter" % model)
 
 
-def chat(model: str, prompt: str, *, deadline: float | None = None, max_tokens: int = MAX_TOKENS) -> dict:
+def chat(model: str, prompt: str, *, deadline: float | None = None, max_tokens: int = MAX_TOKENS,
+         image_path: str | os.PathLike[str] | None = None, retry_truncated: bool = False) -> dict:
     """Return completed task text and usage within the caller's remaining budget.
 
     Args:
         model: OpenRouter model selected by the caller.
         prompt: Full task prompt.
+        image_path: Optional local image attached to the prompt for multimodal synthesis.
         deadline: Optional absolute monotonic deadline shared by the whole graph request.
         max_tokens: Completion allowance; callers may widen final synthesis while actions stay bounded.
+        retry_truncated: Retry an unfinished completion once with its provider excluded.
 
     Returns:
         Nonempty completed text, finish reason, provider, and usage.
@@ -207,10 +262,18 @@ def chat(model: str, prompt: str, *, deadline: float | None = None, max_tokens: 
     Raises:
         TimeoutError: No budget remains for a network call or retry.
         ValueError: The model returned empty or unfinished text.
+        ValueError: The requested image is missing, unsupported, empty, or too large.
         urllib.error.HTTPError: An upstream HTTP failure exhausted bounded retries.
     """
-    body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0,
+    content: str | list[dict[str, object]] = prompt
+    if image_path is not None:
+        content = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": image_data_url(image_path)}},
+        ]
+    body = {"model": model, "messages": [{"role": "user", "content": content}], "temperature": 0,
             "max_tokens": max_tokens, "seed": SEED, "transforms": [], "reasoning": {"enabled": False}}
+    truncated_retry_used = False
     for attempt in range(RETRIES):
         started = time.monotonic()
         remaining = None if deadline is None else deadline - started
@@ -223,14 +286,22 @@ def chat(model: str, prompt: str, *, deadline: float | None = None, max_tokens: 
                 raise urllib.error.HTTPError(API, d["error"].get("code", 500), str(d["error"].get("message")), {}, None)
             ch, u = d["choices"][0], d.get("usage", {})
             content = ch["message"].get("content") or ""
-            LOG.info("Model call model=%s elapsed=%.2fs finish=%s completion_tokens=%s content_chars=%d",
-                     model, time.monotonic() - started, ch.get("finish_reason"), u.get("completion_tokens"), len(content))
+            provider = d.get("provider")
+            LOG.info("Model call model=%s provider=%s elapsed=%.2fs finish=%s completion_tokens=%s content_chars=%d",
+                     model, provider, time.monotonic() - started, ch.get("finish_reason"), u.get("completion_tokens"), len(content))
+            if (ch.get("finish_reason") == "length" and retry_truncated and not truncated_retry_used
+                    and isinstance(provider, str) and provider.strip()):
+                provider_slug = provider.strip().lower().replace(" ", "-")
+                body["provider"] = {"ignore": [provider_slug]}
+                truncated_retry_used = True
+                LOG.warning("Retrying truncated synthesis model=%s excluding_provider=%s", model, provider_slug)
+                continue
             if ch.get("finish_reason") != "stop" or not isinstance(content, str) or not content.strip():
                 raise ValueError("OpenRouter model %s returned unusable task text (finish_reason=%s, content_chars=%d)"
                                  % (model, ch.get("finish_reason"), len(content)))
             return {"content": content, "finish_reason": ch.get("finish_reason"),
                     "prompt_tokens": u.get("prompt_tokens", 0), "completion_tokens": u.get("completion_tokens", 0),
-                    "cost": u.get("cost"), "provider": d.get("provider")}
+                    "cost": u.get("cost"), "provider": provider}
         except urllib.error.HTTPError as e:
             if e.code in (429, 500, 502, 503, 504) and attempt < RETRIES - 1:
                 delay = 2 ** attempt * 2

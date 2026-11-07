@@ -139,7 +139,7 @@ def test_final_synthesis_preserves_comparison_contract_and_has_its_own_completio
         result = g.answer(sg, question, model="selected/model")
         assert result["final"] == "Supported result [fixture#2]."
         prompt, options = calls[-1]
-        assert options == {"max_tokens": 2048}
+        assert options == {"max_tokens": 4096}
         assert "EXACT SOURCE NAMES" in prompt and "EVERY row's Evidence cell" in prompt
         assert "not reported" in prompt and "distillation" in prompt
         assert "Canonical source inventory" in prompt and "- fixture" in prompt
@@ -441,11 +441,11 @@ def test_the_final_evidence_is_the_whole_traversal_read_first_then_centrepoints_
     assert [o["key"] for o in g.subgraph_order(nodes, {}, {}, [], sim)] == ["b#2", "c#3", "e#5", "a#1", "d#4"]
 
 
-def test_each_section_gets_the_whole_6000_while_the_budget_holds_then_an_even_share_never_under_the_floor():
-    assert g.answer_chars(10) == g.READ_CHARS and g.answer_chars(g.ANSWER_BUDGET_CHARS // g.READ_CHARS) == g.READ_CHARS
-    assert g.answer_chars(72) == 3750                                                            # max traversal: enough for the 3,644-character taxonomy section
-    assert g.answer_chars(100) == 2700 and g.answer_chars(200) == 1350
-    assert g.answer_chars(500) == g.MIN_SECTION_CHARS and g.answer_chars(0) == g.READ_CHARS
+def test_final_prompt_shares_a_bounded_source_budget_with_visible_per_section_floor():
+    assert g.answer_chars(1) == g.READ_CHARS and g.answer_chars(2) == g.READ_CHARS
+    assert g.answer_chars(7) == 2000 and g.answer_chars(10) == 1400
+    assert g.answer_chars(12) == g.MIN_SECTION_CHARS and g.answer_chars(56) == g.MIN_SECTION_CHARS
+    assert g.answer_chars(0) == g.READ_CHARS
 
 
 def test_two_walks_with_the_first_one_masked_share_no_section():

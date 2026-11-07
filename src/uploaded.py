@@ -1,17 +1,17 @@
 """| Stage | Mechanism | Tag | Ref |
 |---|---|---|---|
-| ENABLE | Install as an active, model-specific Filter and expose its per-chat toggle. | [contract] | R1 |
-| SELECT | UserValves presents the live community Dunning terms as a dynamic multiselect. | [optional] | R9 |
-| RETRIEVE | Inlet sends question, selected terms, model, and `graph_backend=age` to `/agent` once. | [mandatory] | R2, R5, R9, R15 |
+| ENABLE | Update active Function `raxiv_graphrag` and expose its per-chat toggle. | [contract] | R1 |
+| SELECT | UserValves presents live community terms; Valves selects SQL or AGE traversal. | [optional] | R9, R15 |
+| RETRIEVE | Inlet sends question, selected terms, model, selected backend, map flag, and bounded API deadline to `/agent` once. | [mandatory] | R2, R5, R9, R15, R18, R21 |
 | AGGREGATE | Auto-classified corpus count jobs are polled and resumed through the durable API job contract. | [optional] | R16-R17 |
-| CHECK | Report evidence counts or stop the chat with the retrieval error. | [mandatory] | R5, R6 |
+| CHECK | Validate the response discriminator and selected backend contract or stop with the retrieval error. | [mandatory] | R5, R6, R20 |
 | ACKNOWLEDGE | Request only an acknowledgement; outlet displays the selected pipeline model's answer directly. | [mandatory] | R3, R10, R14 |
-| RENDER | Group exact passages by canonical paper in expandable Markdown and synchronize client output. | [mandatory] | R4, R7, R10-R13 |
+| RENDER | Group exact passages by canonical paper, embed the optional request-specific query map, and synchronize client output. | [mandatory] | R4, R7, R10-R13, R21-R22 |
 | GATE | A question the relevance gate rejected is answered with the gate's notice, never from the model's memory. | [mandatory] | R8 |
 
-title: arXiv Section Retrieval Filter (AGE)
+title: arXiv Section Retrieval Filter
 author: local
-version: 1.0.0
+version: 1.1.0
 description: Displays retrieved source passages before separately labeled model commentary.
 
 R1 Set `self.toggle = True`; keep the Filter active but non-global, then attach it to the intended
@@ -31,7 +31,8 @@ and a completed status with evidence/paper counts or an error after retrieval; b
 calls MUST emit no status. Given a successful report, Then the status MUST count its evidence only.
 R6 If retrieval times out, returns an HTTP error, or returns an invalid report, inlet MUST raise a
 descriptive error before model generation; it MUST NOT inject a fallback instruction. `timeout_seconds`
-varies by deployment and defaults to 600 seconds. Given a timeout, Then the chat MUST show its limit
+varies by deployment and defaults to 600 seconds; the API deadline is capped at 480 seconds and the
+HTTP client allows 10 additional seconds for delivery. Given a timeout, Then the chat MUST show its limit
 and endpoint. Given no event emitter, Then the same retrieval/error contract MUST hold.
 R7 Given a successful report, Then outlet MUST prepend the retrieved entity/community breakdown,
 section sources, and each passage's returned text before separately labeled model commentary, independent of generated prose.
@@ -46,11 +47,15 @@ R11 WHEN structured `output` is present, outlet SHALL synchronize its final assi
 R12 Main and `_methods` source records sharing the API's canonical arXiv URL SHALL count as one paper and share one expandable source group; retain all source keys and passages, and label methods records explicitly. Without a URL, use doc_id without its `_methods` suffix. Disclosure opening and summary tags SHALL occupy separate lines, matching the installed OWUI tokenizer.
 R13 WHEN sources give comparison criteria, the model SHALL use them as criteria and actual methods as alternatives; unsupported table cells say not reported. Preserve distinct change targets, including parameter-changing extensions, and attribute recommendations/proposals. Overview/subgraph Mermaid blocks SHALL be visible; unused seed-reweighting tables SHALL be omitted.
 R14 Accepted Model commentary SHALL use report.final directly, with citation-link rewriting only; discard the framework's generated acknowledgement instead of introducing another interpretation. The selected model remains forwarded to the pipeline, which owns synthesis and its canonical-paper coverage inventory.
-R15 The Function SHALL send `graph_backend=age` on every `/agent` request and SHALL reject any response whose reported backend is not `age`.
+R15 The Function SHALL send its configured `graph_backend` (`age` or `sql`) on every `/agent` request and SHALL reject any response whose reported backend differs from the requested backend. The default backend SHALL be `age`.
 R16 The Function SHALL send `answer_kind=auto`; a recognized global count response SHALL poll its durable job and report estimate, interval, and uncertainty without claiming AGE traversal.
 R17 WHEN a job is incomplete without uncertain calls, the Function MAY call resume once; uncertain provider calls or failed jobs SHALL stop with a visible error.
+R18 The Function SHALL pass `timeout_seconds=min(480, max(5, valves.timeout_seconds))` to `/agent`; the HTTP client SHALL allow that API budget plus 10 seconds for response delivery.
+R20 Retrieval replies SHALL declare `answer_kind=retrieval`; aggregate job receipts are handled only through the 202 job path and never treated as graph evidence.
+R21 `include_community_map` defaults to true and is sent with each retrieval. If enabled, inlet SHALL require API confirmation that the request map was generated; for a non-rejected query it SHALL also require confirmation that synthesis received it. Inlet SHALL use the response token to render that exact API-served image. If disabled, it SHALL neither request nor render the map.
+R22 The request map SHALL label the user's question, show its accepted global communities and retrieved sections on the corpus UMAP, include the live global community summary, and retain the three example panels below. It SHALL be the same image sent to final synthesis. The renderer SHALL describe it as query-specific context and shall not call it evidence.
 
-CLOSED: `src/owui_filter.py` remains the SQL-path reference; attach only one of the two Functions to a model.
+CLOSED: Keep one active Function identity; separate SQL and AGE Function copies drifted and caused the AGE test import to be removed after verification.
 
 CLOSED: This is an in-process Filter Function, not a legacy Pipelines server class or Pipe.
 Keep it model-specific for per-chat opt-in; marking it global forces it on across models.
@@ -123,7 +128,9 @@ class Filter:
             Maintain: no search request or selection is changed.
             """
             try:
-                response = httpx.get(f"{DEFAULT_RAG_API_URL}/community-terms", timeout=4.0)
+                response = httpx.get(
+                    f"{DEFAULT_RAG_API_URL}/community-terms", timeout=4.0
+                )
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, dict):
@@ -139,6 +146,15 @@ class Filter:
 
     class Valves(BaseModel):
         priority: int = Field(default=0, description="Filter execution priority.")
+        graph_backend: str = Field(
+            default="age",
+            pattern="^(age|sql)$",
+            description="Neighbor traversal backend; AGE is the default, SQL remains available.",
+        )
+        include_community_map: bool = Field(
+            default=True,
+            description="Send the repository's section-map image to final synthesis and show it in the answer.",
+        )
         rag_api_url: str = Field(
             default=DEFAULT_RAG_API_URL,
             description="ArXiv graph API origin on the graph host, reachable from Open WebUI.",
@@ -147,10 +163,24 @@ class Filter:
             default="",
             description="Optional bearer key for the retrieval API.",
         )
-        k: int = Field(default=3, ge=1, le=5, description="Initial section seeds for graph retrieval.")
-        hops: int = Field(default=3, ge=0, le=5, description="Maximum section-graph traversal depth.")
-        queries: int = Field(default=3, ge=1, le=5, description="Additional searches the agent may make.")
-        per_query: int = Field(default=18, ge=1, le=50, description="Subgraph sections exposed per agent search.")
+        k: int = Field(
+            default=3,
+            ge=1,
+            le=5,
+            description="Initial section seeds for graph retrieval.",
+        )
+        hops: int = Field(
+            default=3, ge=0, le=5, description="Maximum section-graph traversal depth."
+        )
+        queries: int = Field(
+            default=3, ge=1, le=5, description="Additional searches the agent may make."
+        )
+        per_query: int = Field(
+            default=18,
+            ge=1,
+            le=50,
+            description="Subgraph sections exposed per agent search.",
+        )
         max_chars: int = Field(
             default=6000,
             ge=500,
@@ -225,7 +255,9 @@ class Filter:
             url = section.get("url") or ""
             key = f"{doc_id}#{section_idx}"
             if doc_id and section_idx is not None and url:
-                citations[key] = f"[{paper_title}: {title} (section {section_idx})]({url})"
+                citations[key] = (
+                    f"[{paper_title}: {title} (section {section_idx})]({url})"
+                )
 
         def link_keys(match: re.Match[str]) -> str:
             keys = re.split(r"\s*[,;]\s*", match.group(1))
@@ -264,17 +296,26 @@ class Filter:
 
         if traversal or scores or agent:
             best = max((float(row.get("score", 0)) for row in scores), default=0)
-            passed = sum(float(row.get("score", 0)) >= float(threshold) for row in scores)
+            passed = sum(
+                float(row.get("score", 0)) >= float(threshold) for row in scores
+            )
             accepted = not bool(report.get("question_rejected"))
             yes_cids = [str(row[0]) for row in report.get("partials") or []]
             no_cids = [
                 str(row.get("community", "")) if isinstance(row, dict) else str(row)
                 for row in report.get("partials_rejected") or []
             ]
-            community_label = "Communities YES: " + ", ".join(
-                (communities.get(cid) or {}).get("title") or f"c{cid}" for cid in yes_cids
-            ) + "; NO: " + ", ".join(
-                (communities.get(cid) or {}).get("title") or f"c{cid}" for cid in no_cids
+            community_label = (
+                "Communities YES: "
+                + ", ".join(
+                    (communities.get(cid) or {}).get("title") or f"c{cid}"
+                    for cid in yes_cids
+                )
+                + "; NO: "
+                + ", ".join(
+                    (communities.get(cid) or {}).get("title") or f"c{cid}"
+                    for cid in no_cids
+                )
             )
             summary = [
                 "flowchart TD",
@@ -286,7 +327,11 @@ class Filter:
                 f'  answer["Answer: {"accepted" if accepted else "rejected"}; {cls._mermaid_label(report.get("final", ""))[:120]}"]',
                 "  q --> gate --> comm --> walk --> agent --> answer",
             ]
-            cards.append("\n\n### How this was answered\n\n```mermaid\n" + "\n".join(summary) + "\n```")
+            cards.append(
+                "\n\n### How this was answered\n\n```mermaid\n"
+                + "\n".join(summary)
+                + "\n```"
+            )
 
         nodes_by_community: dict[str, list[dict[str, Any]]] = {}
         nodes = list((agent.get("nodes") or {}).values())
@@ -312,7 +357,9 @@ class Filter:
         shown_ords = set(shown_ord_list)
         for index, (cid, members) in enumerate(nodes_by_community.items()):
             label = (communities.get(cid) or {}).get("title") or f"Community {cid}"
-            diagram.append(f'  subgraph community_{index}["{cls._mermaid_label(label)}"]')
+            diagram.append(
+                f'  subgraph community_{index}["{cls._mermaid_label(label)}"]'
+            )
             for node in members:
                 ord_ = node.get("ord")
                 if ord_ not in shown_ords:
@@ -321,7 +368,9 @@ class Filter:
                 key = node.get("key") or f"section {ord_}"
                 paper = section.get("paper_title") or key
                 title = section.get("section_title") or node.get("topic") or "Section"
-                diagram.append(f'    n{ord_}["{cls._mermaid_label(paper)}: {cls._mermaid_label(title)}"]')
+                diagram.append(
+                    f'    n{ord_}["{cls._mermaid_label(paper)}: {cls._mermaid_label(title)}"]'
+                )
             diagram.append("  end")
         omitted = max(0, len(ordered_nodes) - len(shown))
         if omitted:
@@ -330,7 +379,9 @@ class Filter:
             if ord_ is not None:
                 diagram.append(f"  q --> n{ord_}")
         if ordered_nodes:
-            cards.append("\n\n### Subgraph\n\n```mermaid\n" + "\n".join(diagram) + "\n```")
+            cards.append(
+                "\n\n### Subgraph\n\n```mermaid\n" + "\n".join(diagram) + "\n```"
+            )
 
         trace = agent.get("trace") or report.get("trace") or []
         if trace:
@@ -352,12 +403,26 @@ class Filter:
             rows = []
             for index, row in enumerate(scores, 1):
                 score = float(row.get("score", 0))
-                rows.append([index, row.get("key", ""), row.get("community", ""), score,
-                             "YES" if score >= float(threshold) else "NO"])
-            cards.append(cls._details(
-                "Gate scores", "toon",
-                cls._toon_table("gate_scores", ["rank", "section", "community", "score", "passed"], rows),
-            ))
+                rows.append(
+                    [
+                        index,
+                        row.get("key", ""),
+                        row.get("community", ""),
+                        score,
+                        "YES" if score >= float(threshold) else "NO",
+                    ]
+                )
+            cards.append(
+                cls._details(
+                    "Gate scores",
+                    "toon",
+                    cls._toon_table(
+                        "gate_scores",
+                        ["rank", "section", "community", "score", "passed"],
+                        rows,
+                    ),
+                )
+            )
         return "".join(cards)
 
     @classmethod
@@ -378,28 +443,75 @@ class Filter:
         communities = report.get("communities") or {}
         evidence_rows = report.get("evidence") or []
         lines = ["\n\n<!-- arxiv-retrieved-context -->", "### Retrieved graph evidence"]
+        map_url = report.get("community_map_url")
+        if isinstance(map_url, str) and map_url.startswith(("http://", "https://")):
+            lines.extend(
+                [
+                    "",
+                    "#### This question on the corpus map",
+                    "",
+                    f"![Query-specific community map with the live global summary and three corpus examples]({html.escape(map_url, quote=True)})",
+                    "",
+                    "The top panel shows this question's global community result and retrieval footprint; the three panels below are examples. Source evidence is listed below.",
+                ]
+            )
 
         selected_terms = report.get("selected_terms") or []
         ignored_terms = report.get("ignored_terms") or []
         if selected_terms or ignored_terms:
             lines.append("\n**Selected lexical terms**")
-            lines.append("- Applied: " + (", ".join(f"`{html.escape(str(term))}`" for term in selected_terms) or "none"))
+            lines.append(
+                "- Applied: "
+                + (
+                    ", ".join(f"`{html.escape(str(term))}`" for term in selected_terms)
+                    or "none"
+                )
+            )
             if ignored_terms:
-                lines.append("- Ignored (not in the live community inventory): " + ", ".join(f"`{html.escape(str(term))}`" for term in ignored_terms))
+                lines.append(
+                    "- Ignored (not in the live community inventory): "
+                    + ", ".join(f"`{html.escape(str(term))}`" for term in ignored_terms)
+                )
         seed_scores = report.get("seed_scores") or []
         if seed_scores and selected_terms:
             rows = []
             for row in seed_scores:
                 cid = str(row.get("community", ""))
                 title = (communities.get(cid) or {}).get("title") or cid
-                rows.append([row.get("ord"), title, row.get("rrf_score", 0), row.get("affinity", 0), row.get("adjusted_score", 0)])
-            lines.extend(["\n**Fused seed ranking after community reweighting**", "", "```toon",
-                          cls._toon_table("seed_scores", ["ord", "community", "rrf", "term_affinity", "adjusted"], rows), "```"])
+                rows.append(
+                    [
+                        row.get("ord"),
+                        title,
+                        row.get("rrf_score", 0),
+                        row.get("affinity", 0),
+                        row.get("adjusted_score", 0),
+                    ]
+                )
+            lines.extend(
+                [
+                    "\n**Fused seed ranking after community reweighting**",
+                    "",
+                    "```toon",
+                    cls._toon_table(
+                        "seed_scores",
+                        ["ord", "community", "rrf", "term_affinity", "adjusted"],
+                        rows,
+                    ),
+                    "```",
+                ]
+            )
 
         entities = traversal.get("entities") or []
         lines.append("\n**Entities**")
         if entities:
-            lines.extend(["", "```toon", cls._toon_table("entities", ["entity", "sections"], entities), "```"])
+            lines.extend(
+                [
+                    "",
+                    "```toon",
+                    cls._toon_table("entities", ["entity", "sections"], entities),
+                    "```",
+                ]
+            )
         else:
             lines.append("- No entity labels were returned for this subgraph.")
 
@@ -410,11 +522,23 @@ class Filter:
             for row in community_rows:
                 cid = str(row.get("cid", ""))
                 title = (communities.get(cid) or {}).get("title") or f"Community {cid}"
-                entity_text = "; ".join(
-                    f"{name} ({count})" for name, count in row.get("entities", [])
-                ) or "no entity labels"
+                entity_text = (
+                    "; ".join(
+                        f"{name} ({count})" for name, count in row.get("entities", [])
+                    )
+                    or "no entity labels"
+                )
                 rows.append([title, row.get("n", 0), entity_text])
-            lines.extend(["", "```toon", cls._toon_table("communities", ["community", "sections", "entities"], rows), "```"])
+            lines.extend(
+                [
+                    "",
+                    "```toon",
+                    cls._toon_table(
+                        "communities", ["community", "sections", "entities"], rows
+                    ),
+                    "```",
+                ]
+            )
         else:
             lines.append("- No community breakdown was returned.")
 
@@ -424,47 +548,74 @@ class Filter:
             for evidence in evidence_rows:
                 key = evidence.get("key", "")
                 section = next(
-                    (item for item in sections.values()
-                     if f"{item.get('doc_id')}#{item.get('section_idx')}" == key),
+                    (
+                        item
+                        for item in sections.values()
+                        if f"{item.get('doc_id')}#{item.get('section_idx')}" == key
+                    ),
                     {},
                 )
-                doc_id = section.get("doc_id") or key.split("#", 1)[0] or "Unknown paper"
+                doc_id = (
+                    section.get("doc_id") or key.split("#", 1)[0] or "Unknown paper"
+                )
                 paper_id = section.get("url") or doc_id.removesuffix("_methods")
                 title = section.get("paper_title") or doc_id.removesuffix("_methods")
                 group = papers.setdefault(paper_id, {"title": title, "passages": []})
                 section_title = section.get("section_title") or "Untitled section"
-                citation = f"{section.get('doc_id', '')}#{section.get('section_idx', '')}"
+                citation = (
+                    f"{section.get('doc_id', '')}#{section.get('section_idx', '')}"
+                )
                 url = section.get("url")
                 label = f"{title}: {section_title} ({citation})"
                 source = f"[{label}]({url})" if url else label
                 role = evidence.get("role")
                 passage_lines = [f"- {source}" + (f" — {role}" if role else "")]
                 if doc_id.endswith("_methods"):
-                    passage_lines.append("\nMethods record from the same paper; not independent corroboration.")
+                    passage_lines.append(
+                        "\nMethods record from the same paper; not independent corroboration."
+                    )
                 passage = evidence.get("text") or section.get("text")
                 if passage:
                     passage_title = html.escape(label)
                     passage_role = html.escape(str(role or "retrieved evidence"))
                     # Preserve literal source Markdown inside the disclosure; a longer
                     # fence keeps embedded code from closing the source block early.
-                    fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", passage)), default=0))
-                    passage_lines.extend([
-                        f"\n#### Passage: {passage_title} — {passage_role}",
-                        "",
-                        f"{fence}text",
-                        passage,
-                        fence,
-                        "",
-                    ])
+                    fence = "`" * max(
+                        3,
+                        1
+                        + max(
+                            (len(run) for run in re.findall(r"`+", passage)), default=0
+                        ),
+                    )
+                    passage_lines.extend(
+                        [
+                            f"\n#### Passage: {passage_title} — {passage_role}",
+                            "",
+                            f"{fence}text",
+                            passage,
+                            fence,
+                            "",
+                        ]
+                    )
                     if evidence.get("truncated") or section.get("truncated"):
-                        passage_lines.append("\nPassage text is truncated at the configured `max_chars` limit.")
+                        passage_lines.append(
+                            "\nPassage text is truncated at the configured `max_chars` limit."
+                        )
                 else:
-                    passage_lines.append("  - Passage text was not included in the API report.")
+                    passage_lines.append(
+                        "  - Passage text was not included in the API report."
+                    )
                 group["passages"].append("\n".join(passage_lines))
-            lines.append(f"\n{len(papers)} papers; {len(evidence_rows)} passages. Expand a paper to inspect its source text.")
+            lines.append(
+                f"\n{len(papers)} papers; {len(evidence_rows)} passages. Expand a paper to inspect its source text."
+            )
             for group in papers.values():
                 count = len(group["passages"])
-                title = html.escape(str(group["title"])) + f" — {count} passage" + ("s" if count != 1 else "")
+                title = (
+                    html.escape(str(group["title"]))
+                    + f" — {count} passage"
+                    + ("s" if count != 1 else "")
+                )
                 lines.append(cls._details(title, None, "\n\n".join(group["passages"])))
         else:
             lines.append("- No evidence sections were returned.")
@@ -498,7 +649,9 @@ class Filter:
         """Require: each row matches `fields`. Guarantee: tabular TOON; assert column counts and maintain row order."""
         lines = [f"{name}[{len(rows)}]{{{','.join(fields)}}}:"]
         for row in rows:
-            values = [row[field] for field in fields] if isinstance(row, dict) else list(row)
+            values = (
+                [row[field] for field in fields] if isinstance(row, dict) else list(row)
+            )
             assert len(values) == len(fields)
             lines.append("  " + ",".join(cls._toon_value(value) for value in values))
         return "\n".join(lines)
@@ -520,7 +673,11 @@ class Filter:
         interval = result["interval"]
         audit = result.get("audit") or []
         population = sum(int(row["N"]) for row in audit)
-        convergence = "target precision reached" if result.get("converged") else "call budget reached before target precision"
+        convergence = (
+            "target precision reached"
+            if result.get("converged")
+            else "call budget reached before target precision"
+        )
         return (
             f"Estimated papers matching the predicate: {result['estimate']:.1f} of {population}. "
             f"Sequential 95% sampling interval: {interval[0]:.1f} to {interval[1]:.1f}. "
@@ -541,7 +698,11 @@ class Filter:
         messages = body.get("messages")
         if not isinstance(messages, list) or not messages:
             return body
-        metadata = __metadata__ if isinstance(__metadata__, dict) else body.setdefault("metadata", {})
+        metadata = (
+            __metadata__
+            if isinstance(__metadata__, dict)
+            else body.setdefault("metadata", {})
+        )
         if not isinstance(metadata, dict):
             metadata = {}
             body["metadata"] = metadata
@@ -549,8 +710,11 @@ class Filter:
             return body
 
         latest_user = next(
-            (message for message in reversed(messages)
-             if isinstance(message, dict) and message.get("role") == "user"),
+            (
+                message
+                for message in reversed(messages)
+                if isinstance(message, dict) and message.get("role") == "user"
+            ),
             None,
         )
         if latest_user is None:
@@ -561,11 +725,15 @@ class Filter:
 
         history = []
         latest_user_index = next(
-            index for index in range(len(messages) - 1, -1, -1)
+            index
+            for index in range(len(messages) - 1, -1, -1)
             if messages[index] is latest_user
         )
         for message in messages[:latest_user_index]:
-            if isinstance(message, dict) and message.get("role") in {"user", "assistant"}:
+            if isinstance(message, dict) and message.get("role") in {
+                "user",
+                "assistant",
+            }:
                 content = self._text(message.get("content")).strip()
                 if content:
                     history.append({"role": message["role"], "content": content})
@@ -584,15 +752,21 @@ class Filter:
         if self.valves.api_key:
             headers["Authorization"] = f"Bearer {self.valves.api_key}"
         api_url = self.valves.rag_api_url.rstrip("/")
+        api_timeout = min(480.0, max(5.0, float(self.valves.timeout_seconds)))
         started = monotonic()
-        log.info("ArXiv AGE graph retrieval started: %s/agent", api_url)
+        graph_backend = self.valves.graph_backend
+        log.info(
+            "ArXiv %s graph retrieval started: %s/agent", graph_backend.upper(), api_url
+        )
         if __event_emitter__:
-            await __event_emitter__({
-                "type": "status",
-                "data": {"description": "Searching arXiv graph…", "done": False},
-            })
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {"description": "Searching arXiv graph…", "done": False},
+                }
+            )
         try:
-            async with httpx.AsyncClient(timeout=min(30.0, self.valves.timeout_seconds)) as client:
+            async with httpx.AsyncClient(timeout=api_timeout + 10.0) as client:
                 response = await client.post(
                     f"{api_url}/agent",
                     json={
@@ -605,14 +779,20 @@ class Filter:
                         "per_query": self.valves.per_query,
                         "max_chars": self.valves.max_chars,
                         "selected_terms": selected_terms,
-                        "graph_backend": "age",
+                        "timeout_seconds": api_timeout,
+                        "graph_backend": graph_backend,
+                        "include_community_map": self.valves.include_community_map,
                         "answer_kind": "auto",
                     },
                     headers=headers,
                 )
                 response.raise_for_status()
                 report = response.json()
-                if response.status_code == 202 and isinstance(report, dict) and isinstance(report.get("aggregate_job"), dict):
+                if (
+                    response.status_code == 202
+                    and isinstance(report, dict)
+                    and isinstance(report.get("aggregate_job"), dict)
+                ):
                     receipt = report["aggregate_job"]
                     job_id = receipt.get("job_id")
                     if not isinstance(job_id, str) or not job_id:
@@ -620,14 +800,18 @@ class Filter:
                     deadline = started + self.valves.timeout_seconds
                     resumed = False
                     while monotonic() < deadline:
-                        job_response = await client.get(f"{api_url}/aggregate/{job_id}", headers=headers)
+                        job_response = await client.get(
+                            f"{api_url}/aggregate/{job_id}", headers=headers
+                        )
                         job_response.raise_for_status()
                         snapshot = job_response.json()
                         status = snapshot.get("status")
                         if status == "completed":
                             result = snapshot.get("result")
                             if not isinstance(result, dict):
-                                raise ValueError("completed aggregate job omitted result")
+                                raise ValueError(
+                                    "completed aggregate job omitted result"
+                                )
                             report = {
                                 "answer_kind": "semantic_aggregate",
                                 "aggregate_result": result,
@@ -639,31 +823,79 @@ class Filter:
                             }
                             break
                         if status in {"failed", "incomplete"}:
-                            if status == "incomplete" and not resumed and not snapshot.get("calls_uncertain"):
-                                resume_response = await client.post(f"{api_url}/aggregate/{job_id}/resume", headers=headers)
+                            if (
+                                status == "incomplete"
+                                and not resumed
+                                and not snapshot.get("calls_uncertain")
+                            ):
+                                resume_response = await client.post(
+                                    f"{api_url}/aggregate/{job_id}/resume",
+                                    headers=headers,
+                                )
                                 resume_response.raise_for_status()
                                 resumed = True
                             else:
-                                raise ValueError(snapshot.get("error") or "aggregate job stopped with uncertain calls")
+                                raise ValueError(
+                                    snapshot.get("error")
+                                    or "aggregate job stopped with uncertain calls"
+                                )
                         elif status not in {"queued", "running"}:
-                            raise ValueError(f"aggregate job returned unknown status {status!r}")
+                            raise ValueError(
+                                f"aggregate job returned unknown status {status!r}"
+                            )
                         if __event_emitter__:
-                            await __event_emitter__({
-                                "type": "status",
-                                "data": {"description": f"Global tally {status}: {snapshot.get('calls_completed', 0)} labels saved", "done": False},
-                            })
+                            await __event_emitter__(
+                                {
+                                    "type": "status",
+                                    "data": {
+                                        "description": f"Global tally {status}: {snapshot.get('calls_completed', 0)} labels saved",
+                                        "done": False,
+                                    },
+                                }
+                            )
                         await asyncio.sleep(2)
                     else:
-                        raise httpx.TimeoutException(f"aggregate job exceeded {self.valves.timeout_seconds:g} seconds")
-                is_aggregate = isinstance(report, dict) and report.get("answer_kind") == "semantic_aggregate"
-                if (not is_aggregate and (
+                        raise httpx.TimeoutException(
+                            f"aggregate job exceeded {self.valves.timeout_seconds:g} seconds"
+                        )
+                is_aggregate = (
+                    isinstance(report, dict)
+                    and report.get("answer_kind") == "semantic_aggregate"
+                )
+                if not is_aggregate and (
                     not isinstance(report, dict)
+                    or report.get("answer_kind") != "retrieval"
                     or not isinstance(report.get("final"), str)
                     or not isinstance(report.get("sections"), dict)
                     or not isinstance(report.get("evidence"), list)
-                    or report.get("graph_backend") != "age"
-                )):
-                    raise ValueError("agent API response is missing final answer, AGE backend confirmation, sections, or evidence")
+                    or report.get("graph_backend") != graph_backend
+                ):
+                    raise ValueError(
+                        f"agent API response is missing final answer, {graph_backend.upper()} backend confirmation, sections, or evidence"
+                    )
+                if not is_aggregate and self.valves.include_community_map:
+                    if report.get("community_map_available") is not True:
+                        raise ValueError(
+                            "agent API did not generate this query's community map"
+                        )
+                    if (
+                        not report.get("question_rejected")
+                        and report.get("community_map_included") is not True
+                    ):
+                        raise ValueError(
+                            "agent API did not confirm community-map synthesis"
+                        )
+                    map_token = report.get("community_map_token")
+                    if (
+                        not isinstance(map_token, str)
+                        or re.fullmatch(r"[A-Za-z0-9_-]{32}", map_token) is None
+                    ):
+                        raise ValueError(
+                            "agent API did not return a valid request-specific community map token"
+                        )
+                    report["community_map_url"] = (
+                        f"{api_url}/community-map/{map_token}.png"
+                    )
         except (httpx.HTTPError, ValueError) as exc:
             if isinstance(exc, httpx.TimeoutException):
                 detail = f"timed out after {self.valves.timeout_seconds:g} seconds"
@@ -674,10 +906,12 @@ class Filter:
             error = f"ArXiv graph retrieval failed ({api_url}/agent): {detail}"
             log.error("%s (%.1fs)", error, monotonic() - started)
             if __event_emitter__:
-                await __event_emitter__({
-                    "type": "status",
-                    "data": {"description": error, "done": True, "status": "error"},
-                })
+                await __event_emitter__(
+                    {
+                        "type": "status",
+                        "data": {"description": error, "done": True, "status": "error"},
+                    }
+                )
             raise RuntimeError(error) from exc
 
         sections = report.get("sections") or {}
@@ -685,13 +919,21 @@ class Filter:
         paper_ids = set()
         for evidence in evidence_rows:
             section_data = next(
-                (item for item in sections.values()
-                 if f"{item.get('doc_id')}#{item.get('section_idx')}" == evidence.get("key")),
+                (
+                    item
+                    for item in sections.values()
+                    if f"{item.get('doc_id')}#{item.get('section_idx')}"
+                    == evidence.get("key")
+                ),
                 {},
             )
-            doc_id = section_data.get("doc_id") or evidence.get("key", "").split("#", 1)[0]
+            doc_id = (
+                section_data.get("doc_id") or evidence.get("key", "").split("#", 1)[0]
+            )
             if doc_id:
-                paper_ids.add(section_data.get("url") or doc_id.removesuffix("_methods"))
+                paper_ids.add(
+                    section_data.get("url") or doc_id.removesuffix("_methods")
+                )
         context = (
             "The selected model has already answered this question inside the graph pipeline. "
             "The application will display that pipeline answer and its exact retrieved passages directly. "
@@ -728,15 +970,17 @@ class Filter:
             description = f"Global semantic tally complete: {report['aggregate_result'].get('calls', 0)} papers classified."
         else:
             description = (
-            f"Retrieved {len(evidence_rows)} evidence sections from {len(paper_ids)} arXiv papers "
-            f"in {monotonic() - started:.1f}s."
+                f"Retrieved {len(evidence_rows)} evidence sections from {len(paper_ids)} arXiv papers "
+                f"in {monotonic() - started:.1f}s."
             )
         log.info(description)
         if __event_emitter__:
-            await __event_emitter__({
-                "type": "status",
-                "data": {"description": description, "done": True},
-            })
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {"description": description, "done": True},
+                }
+            )
         return body
 
     async def outlet(
@@ -761,14 +1005,25 @@ class Filter:
         Raises:
             No errors are raised for missing metadata or assistant messages.
         """
-        metadata = __metadata__ if isinstance(__metadata__, dict) else body.get("metadata") or {}
-        report = metadata.get("_arxiv_retrieval_report") if isinstance(metadata, dict) else None
+        metadata = (
+            __metadata__
+            if isinstance(__metadata__, dict)
+            else body.get("metadata") or {}
+        )
+        report = (
+            metadata.get("_arxiv_retrieval_report")
+            if isinstance(metadata, dict)
+            else None
+        )
         messages = body.get("messages")
         if not report or not isinstance(messages, list):
             return body
         assistant = next(
-            (message for message in reversed(messages)
-             if isinstance(message, dict) and message.get("role") == "assistant"),
+            (
+                message
+                for message in reversed(messages)
+                if isinstance(message, dict) and message.get("role") == "assistant"
+            ),
             None,
         )
         if assistant is None:
@@ -781,32 +1036,67 @@ class Filter:
             if isinstance(content, list):
                 # One text block keeps source/context ordering stable for multipart output;
                 # retain images and other nontext blocks without model-dependent transcription.
-                target = next((part for part in content if isinstance(part, dict) and part.get("type") == "text"),
-                              {"type": "text", "text": ""})
-                assistant["content"] = [target, *(part for part in content
-                                                 if not isinstance(part, dict) or part.get("type") != "text")]
+                target = next(
+                    (
+                        part
+                        for part in content
+                        if isinstance(part, dict) and part.get("type") == "text"
+                    ),
+                    {"type": "text", "text": ""},
+                )
+                assistant["content"] = [
+                    target,
+                    *(
+                        part
+                        for part in content
+                        if not isinstance(part, dict) or part.get("type") != "text"
+                    ),
+                ]
                 field = "text"
             notice = self._rejection_notice(report)
             visible = self._render_visible_retrieval(report)
             if notice:
                 rendered = notice + visible
             else:
-                commentary = self._rewrite_citations(str(report.get("final") or ""), report)
+                commentary = self._rewrite_citations(
+                    str(report.get("final") or ""), report
+                )
                 rendered = visible + "\n\n### Model commentary\n\n" + commentary
             target[field] = rendered + self._render_graph_cards(report)
 
         output = assistant.get("output")
-        if isinstance(output, list):
-            # The current OWUI client renders output_text, not the legacy content string.
-            # Its outlet middleware persists both, so update the same final answer in each.
-            rendered = self._text(assistant.get("content"))
-            final_message = next((item for item in reversed(output) if isinstance(item, dict)
-                                  and item.get("type") == "message" and item.get("role", "assistant") == "assistant"), None)
-            if final_message is None:
-                final_message = {"type": "message", "role": "assistant", "status": "completed", "content": []}
-                output.append(final_message)
-            parts = final_message.get("content") or []
-            final_message["content"] = [{"type": "output_text", "text": rendered},
-                                        *(part for part in parts if not isinstance(part, dict)
-                                          or part.get("type") not in {"output_text", "text"})]
+        if not isinstance(output, list):
+            output = []
+            assistant["output"] = output
+        # The current OWUI client renders output_text, not the legacy content string.
+        # Its outlet middleware persists both, so update the same final answer in each.
+        rendered = self._text(assistant.get("content"))
+        final_message = next(
+            (
+                item
+                for item in reversed(output)
+                if isinstance(item, dict)
+                and item.get("type") == "message"
+                and item.get("role", "assistant") == "assistant"
+            ),
+            None,
+        )
+        if final_message is None:
+            final_message = {
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [],
+            }
+            output.append(final_message)
+        parts = final_message.get("content") or []
+        final_message["content"] = [
+            {"type": "output_text", "text": rendered},
+            *(
+                part
+                for part in parts
+                if not isinstance(part, dict)
+                or part.get("type") not in {"output_text", "text"}
+            ),
+        ]
         return body

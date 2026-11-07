@@ -21,6 +21,7 @@ Run:  python -u src\\section_map.py
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import sys
 import time
@@ -59,18 +60,23 @@ def self_first(knn_idx: np.ndarray, knn_sim: np.ndarray) -> tuple[np.ndarray, np
 
 
 def edges_for(name: str, X, path: str, topk: int = TOPK, group=None) -> tuple[sg.Cut, dict]:
-    """Guarantee: (cut, edges) for representation `name`: the seeded null refitted (deterministic), the edges read from `path` when it holds this many
-    rows, else computed exactly and written there. `group` (one integer per row, the paper) excludes same-paper pairs (section_graph.stream_edges)."""
+    """Reuse cached edges only when ordered vectors, group assignments, and edge settings match."""
     t0 = time.time()
+    cache_hash = hashlib.sha256(np.ascontiguousarray(X).view(np.uint8))
+    if group is not None:
+        cache_hash.update(np.ascontiguousarray(group).view(np.uint8))
+    cache_hash.update(f"{name}:{topk}:{K_SIGMA}".encode("utf-8"))
+    cache_key = cache_hash.hexdigest()
     cut = sg.fit_null(X, rows=2000)
     log("%s null: lambda %.3f kurtosis %.3f threshold(z=%.0f) %.4f  %.0fs" % (name, cut.lam, cut.kurt, K_SIGMA, cut.threshold(K_SIGMA), time.time() - t0))
     if os.path.exists(path):
         z = np.load(path)
-        if z["knn_idx"].shape[0] == X.shape[0]:
+        if (z["knn_idx"].shape[0] == X.shape[0] and "cache_key" in z.files
+                and str(z["cache_key"].item()) == cache_key):
             log("%s edges cached: %d significant" % (name, len(z["i"])))
             return cut, {k: z[k] for k in z.files}
     e = sg.stream_edges(X, cut, k_sigma=K_SIGMA, topk=topk, block=512, log=lambda s: log("  %s %s" % (name, s)), group=group)
-    np.savez(path, i=e["i"], j=e["j"], s=e["s"], knn_idx=e["knn_idx"], knn_sim=e["knn_sim"])
+    np.savez(path, i=e["i"], j=e["j"], s=e["s"], knn_idx=e["knn_idx"], knn_sim=e["knn_sim"], cache_key=cache_key)
     log("%s edges: %s" % (name, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in e["stats"].items() if k != "strongest_negative"}))
     return cut, e
 

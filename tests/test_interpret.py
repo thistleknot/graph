@@ -356,6 +356,23 @@ def test_openrouter_retries_transient_failures_then_succeeds(monkeypatch):
     assert len(calls) == 2 and all(t == 30.0 for t in calls)
 
 
+def test_openrouter_uses_custom_response_format_when_supplied(monkeypatch):
+    import urllib.request
+    captured = {}
+    good = {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok":true}'}}]}
+
+    def urlopen(req, timeout=None):
+        captured["payload"] = json.loads(req.data)
+        return _fake_urlopen([good])[0](req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    custom = {"type": "json_schema", "json_schema": {"name": "test", "strict": True,
+                                                         "schema": {"type": "object"}}}
+    interpret._via_openrouter("s", "u", 30.0, retries=1, response_format=custom)
+    assert captured["payload"]["response_format"] == custom
+
+
 def test_openrouter_retries_empty_content_and_gives_up_after_attempts(monkeypatch):
     import urllib.request
     empty = {"choices": [{"finish_reason": "stop", "message": {"content": ""}}]}

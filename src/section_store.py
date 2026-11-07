@@ -10,6 +10,7 @@
 | QUERY | Resolve vector hits through metadata; rank with exact pgvector operators. | [contract] | R6-R9, R14 |
 | AGE QUERY | Use Cypher for neighbors only when the caller selects AGE. | [optional] | R13-R14 |
 | AGE BACKFILL | Rebuild one existing AGE graph from its saved relational section/edge rows. | [optional] | R13 |
+| RELEASE | Commit the API serving pair only after its graph and BM25 generations are validated. | [contract] | R15 |
 
 R1 `--refresh-terms` requires the saved artifact for the same community IDs as the live tagged build.
 R2 Every section metadata row owns a globally unique record_id; `(build_id, ord)` remains its logical key.
@@ -25,6 +26,7 @@ R11 Each section build has an AGE graph `arxiv_section_<build_id>` with Section 
 R12 AGE graph properties contain traversal values; JSONB remains for payloads and Dunning records. AGE Cypher inputs are parameterized.
 R13 AGE graph marker counts must match the owning relational build; missing or incomplete graphs stop AGE retrieval without fallback. `--build-age-graph` backfills an existing build without changing its live pointer.
 R14 SQL traversal remains the default; selecting AGE is explicit.
+R15 `sect_serving_release` in the graph database is the API commit point for an explicit section build and ready BM25 generation; local live flags remain build-tool state.
 
 Closed: HNSW/IVFFlat and vector-table metadata fields; exact scans use a record_id-only vector bridge. AGE does not replace pgvector ranking or payload JSONB.
 Preconditions: writable PostgreSQL with pgvector and Apache AGE. Failure modes: ID collision/orphan, schema mismatch, invalid dimension, AGE graph mismatch, Cypher failure, and database errors abort the operation.
@@ -77,7 +79,12 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 DIM = 256
+
+
 DDL = [
+    """CREATE TABLE IF NOT EXISTS sect_serving_release (
+        tag text PRIMARY KEY, graph_build_id bigint NOT NULL, bm25_label text NOT NULL,
+        bm25_build_id bigint NOT NULL, published_at timestamptz NOT NULL DEFAULT now())""",
     """CREATE TABLE IF NOT EXISTS sect_build (
         build_id bigserial PRIMARY KEY, tag text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
         live boolean NOT NULL DEFAULT true, n_nodes int, n_edges int, n_communities int, params jsonb NOT NULL DEFAULT '{}')""",
@@ -152,7 +159,9 @@ def ensure_schema(conn) -> None:
             "SELECT attname FROM pg_attribute WHERE attrelid='sect_embedding'::regclass AND attnum > 0 AND NOT attisdropped"
         ).fetchall()}
         if "build_id" in cols:
-            if conn.execute("SELECT to_regclass('sect_embedding_build_scoped')").fetchone()[0] is not None:
+            if conn.execute(
+                    "SELECT to_regclass(current_schema() || '.sect_embedding_build_scoped')"
+            ).fetchone()[0] is not None:
                 raise RuntimeError("sect_embedding_build_scoped already exists; inspect prior migration before retrying")
             conn.execute("CREATE TEMP TABLE sect_embedding_migration_stage (record_id bigint PRIMARY KEY, emb vector(%d) NOT NULL, emb_b vector(%d)) ON COMMIT DROP" % (DIM, DIM))
             old_n = conn.execute("SELECT count(*) FROM sect_embedding").fetchone()[0]
@@ -271,6 +280,44 @@ def live_build(conn, tag: str) -> tuple[int, dict] | None:
     return (r[0], r[1]) if r else None
 
 
+def serving_release(conn, tag: str) -> tuple[int, str, int] | None:
+    """Read the one graph/BM25 build pair committed for serving.
+
+    Require: `ensure_schema` has created the release table.
+    Guarantee: return the pinned build IDs, or None before a release exists.
+    Maintain: callers use this pair instead of independently resolving local live flags.
+    Assert: the tag selects at most one row through its primary key.
+    """
+    row = conn.execute(
+        "SELECT graph_build_id, bm25_label, bm25_build_id FROM sect_serving_release WHERE tag=%s",
+        (tag,),
+    ).fetchone()
+    return None if row is None else (int(row[0]), row[1], int(row[2]))
+
+
+def publish_serving_release(conn, tag: str, graph_build_id: int, bm25_label: str,
+                            bm25_build_id: int) -> None:
+    """Atomically point serving at a validated graph/BM25 build pair.
+
+    Require: both referenced builds have been fully persisted and independently validated.
+    Guarantee: all API requests resolving afterward observe this pair.
+    Maintain: readers already holding the previous pair remain pinned to it.
+    Assert: the graph build exists for `tag`; BM25 pair validation is performed by its publisher.
+    """
+    graph = conn.execute(
+        "SELECT 1 FROM sect_build WHERE build_id=%s AND tag=%s", (graph_build_id, tag)
+    ).fetchone()
+    if graph is None:
+        raise RuntimeError(f"cannot publish missing graph build {graph_build_id} for {tag}")
+    conn.execute(
+        "INSERT INTO sect_serving_release (tag, graph_build_id, bm25_label, bm25_build_id) "
+        "VALUES (%s,%s,%s,%s) ON CONFLICT (tag) DO UPDATE SET "
+        "graph_build_id=EXCLUDED.graph_build_id, bm25_label=EXCLUDED.bm25_label, "
+        "bm25_build_id=EXCLUDED.bm25_build_id, published_at=now()",
+        (tag, int(graph_build_id), bm25_label, int(bm25_build_id)),
+    )
+
+
 def set_genre_vectors(conn, build: int, XB: np.ndarray, V: np.ndarray) -> int:
     """D7. Store projected section vectors apart from section metadata and persist their projection axes."""
     with conn.transaction():
@@ -375,6 +422,8 @@ def persist_mentions(conn, build: int, surfaces: list[tuple[str, int]], rows: li
         )
         assert conn.execute("SELECT count(*) FROM sect_entity WHERE build_id = %s AND df > 0", (build,)).fetchone()[0] == len(occurs)
     return len(rows), len(occurs)
+
+
 
 
 def entity_hop(conn, build: int, frontier: list[int], reached: list[int], max_df: int, n: int) -> list[dict]:
@@ -663,6 +712,7 @@ def main() -> None:
     args = ap.parse_args()
     tag = args.tag
     t0 = time.time()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     log = lambda m: print("[%s] %s" % (time.strftime("%H:%M:%S"), m), flush=True)
     os.chdir(ROOT)
     if args.build_age_graph:

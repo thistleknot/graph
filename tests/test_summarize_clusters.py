@@ -1,5 +1,13 @@
-"""Pins summarize_clusters.py's never-truncate guards (S1-S4), its reply parser and its
-failure isolation, completed task text, shared request deadlines (S6), and caller completion allowance (S7).
+"""| Stage | Mechanism | Tag | Ref |
+|---|---|---|---|
+| CHAT | Verify text-only payload compatibility, optional image data URLs, and bounded provider retry after truncation. | [mandatory] | T8, T9 |
+| GUARD | Verify image types, size, signatures, and pre-request failures. | [mandatory] | T8 |
+
+T8 S8 attaches supported local images beside the full prompt and rejects an absent image before network access.
+T9 S9 retries only caller-enabled truncated output once on a different provider, preserving request content and rejecting partial completions.
+
+Pins summarize_clusters.py's never-truncate guards (S1-S4), its reply parser and its
+failure isolation, completed task text, shared request deadlines (S6), caller completion allowance (S7), and image input (S8).
 
 The claim the whole tool rests on: every exemplar chunk reaches the model in full, and any
 silent cut (a window that is too small, a capped answer) becomes a loud, recorded failure.
@@ -10,6 +18,7 @@ Run:  pytest tests/test_summarize_clusters.py -v
 from __future__ import annotations
 
 import re
+import base64
 import io
 import sys
 import urllib.error
@@ -78,6 +87,75 @@ def test_completion_allowance_is_caller_owned_with_summary_default(monkeypatch, 
     assert sc.chat("model", "prompt", **options)["content"] == "Complete text"
     assert bodies[0]["max_tokens"] == (MAX_TOKENS if allowance is None else allowance)
     assert bodies[0]["reasoning"] == {"enabled": False}
+
+
+@pytest.mark.parametrize(
+    "first_provider,retry_response,expected_result,expected_calls",
+    [
+        ("DeepInfra", {"choices": [{"message": {"content": "Complete answer"}, "finish_reason": "stop"}], "provider": "SiliconFlow", "usage": {}}, "Complete answer", 2),
+        ("DeepInfra", {"choices": [{"message": {"content": "Partial answer"}, "finish_reason": "length"}], "provider": "SiliconFlow", "usage": {}}, None, 2),
+        (None, {"choices": [{"message": {"content": "Unused"}, "finish_reason": "stop"}], "provider": "SiliconFlow", "usage": {}}, None, 1),
+        ("DeepInfra", {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}], "provider": "SiliconFlow", "usage": {}}, None, 2),
+    ],
+)
+def test_final_synthesis_retries_once_without_truncating_provider(monkeypatch, tmp_path, first_provider, retry_response, expected_result, expected_calls):
+    """S9. Guarantee: a provider truncation retries the identical multimodal prompt once and never returns partial text."""
+    image = tmp_path / "map.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"image")
+    calls = []
+    responses = [
+        {"choices": [{"message": {"content": "Partial answer"}, "finish_reason": "length"}], "provider": first_provider, "usage": {"completion_tokens": 1024}},
+        retry_response,
+    ]
+
+    def response(path, body, **kwargs):
+        calls.append(body.copy())
+        return responses.pop(0)
+
+    monkeypatch.setattr(sc, "_request", response)
+    if expected_result is None:
+        with pytest.raises(ValueError, match="unusable task text"):
+            sc.chat("model", "same prompt", max_tokens=4096, image_path=image, retry_truncated=True)
+    else:
+        result = sc.chat("model", "same prompt", max_tokens=4096, image_path=image, retry_truncated=True)
+        assert result["content"] == expected_result
+    assert len(calls) == expected_calls
+    if expected_calls == 2:
+        assert calls[1]["provider"] == {"ignore": ["deepinfra"]}
+        assert calls[1]["messages"] == calls[0]["messages"]
+        assert calls[1]["max_tokens"] == 4096
+
+
+@pytest.mark.parametrize("suffix,signature,mime", [
+    (".png", b"\x89PNG\r\n\x1a\n", "image/png"),
+    (".jpg", b"\xff\xd8\xff", "image/jpeg"),
+    (".webp", b"RIFFxxxxWEBP", "image/webp"),
+])
+def test_chat_attaches_supported_image_as_data_url(monkeypatch, tmp_path, suffix, signature, mime):
+    image = tmp_path / f"map{suffix}"
+    image.write_bytes(signature + b"image payload")
+    bodies = []
+
+    def response(path, body, **kwargs):
+        bodies.append(body)
+        return {"choices": [{"message": {"content": "Complete text"}, "finish_reason": "stop"}], "usage": {}}
+
+    monkeypatch.setattr(sc, "_request", response)
+    assert sc.chat("vision-model", "Read this map", image_path=image)["content"] == "Complete text"
+    parts = bodies[0]["messages"][0]["content"]
+    assert parts[0] == {"type": "text", "text": "Read this map"}
+    assert parts[1] == {
+        "type": "image_url",
+        "image_url": {"url": f"data:{mime};base64,{base64.b64encode(signature + b'image payload').decode('ascii')}"},
+    }
+
+
+def test_chat_rejects_missing_optional_image_before_network_call(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(sc, "_request", lambda *args, **kwargs: calls.append(args))
+    with pytest.raises(FileNotFoundError):
+        sc.chat("vision-model", "Read this map", image_path=tmp_path / "missing.png")
+    assert calls == []
 
 
 def test_task_retry_stops_when_backoff_would_consume_remaining_budget(monkeypatch):

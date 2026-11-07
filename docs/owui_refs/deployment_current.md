@@ -1,17 +1,18 @@
 # Open WebUI and graph API deployment
 
-## Current — 2026-10-23
+## Source update pending deployment — 2026-10-29
 
-- Function `raxiv_graphrag` on `192.168.3.18:8080` is AST-equal to `src/owui_filter.py` version 0.9.0; active=true, global=false, toggle=true, the graph URL, model attachments, and the 600-second timeout are preserved. No manual re-import is needed. Backup before deployment: `/root/.cache/arxiv-filter-backups/20261024T031602Z.json`.
-- The Function displays the API pipeline's final answer directly under **Model commentary**, with citation links; Open WebUI's mandatory generation requests an acknowledgement instead of rewriting the research answer. The selected UI model is still forwarded to the pipeline.
-- Source display groups all passages by canonical arXiv URL, counts main/`_methods` variants once, and labels methods provenance. Expandable Markdown requires separate opening/summary tag lines. Exact source text, adaptive fences, truncation notices, and synchronized legacy/structured output are preserved.
-- TOON entities/communities remain visible; overview and subgraph render as two direct Mermaid diagrams. Agent trace and gate scores remain expandable. Seed ranking diagnostics appear only for applied Dunning terms.
-- Pipeline synthesis uses source-defined comparison criteria and a canonical-paper inventory with additional-approaches coverage; final allowance is 2048 tokens, while action/summary calls remain 1024 with the shared deadline.
-- Focused suite: 110 passed, three skipped, two deselected. Three clear-source synthetic comparisons passed in 2.58–2.77 seconds each. A frozen replay over the actual 19 source passages included HARNESS-ZERO's weight distillation after earlier prompt-only attempts omitted it; these checks do not establish universal factual correctness of model interpretation.
-- Final hosted query passed in 142.8 seconds: `done=true`, 19 passages, eight canonical papers, all 19 passages accounted for in the eight groups, methods variant labeled, no unused seed table, and structured output equal to content. The comparison uses Object, Stage, Label, Streaming, Scaling, and Improver Update; the additional-approaches table explicitly includes HARNESS-ZERO's distillation into model weights.
-- [Updated original chat](http://192.168.3.18:8080/c/120e55ce-d5d8-4e76-9674-1536401c9379): current assistant `7f9c5a8d-2441-4a77-b024-a9dbb123426c`; every prior answer remains a sibling branch. Full backup: `/root/.cache/arxiv-filter-backups/20261024T031748Z-chat-before-comparison.json`. Remote result: `/root/.cache/arxiv-filter-backups/comparison-verification.json`.
-- Browser gate passed on that actual chat: eight collapsed paper groups, then eight opened groups exposing all 19 passage headings; literal distillation source text, methods provenance and TOON entities present; two Mermaid SVGs and no literal summary tags. Closing seven groups left the HARNESS-ZERO passage open, and its cited comparison row was inspected. Screenshot: `.tmp/owui_critique_verified.png`.
-- Graph API runs from `F:\Python\mcp\graph\Scripts\python.exe`, actual serving PID 949384 (`.tmp/arxiv_rag_api_critique.pid`), launched through existing Task Scheduler task `arxiv-rag-api`. Startup warms both models; `/health` confirms graph/source build 1163 and BM25 build 3. Logs: `.tmp/arxiv_rag_api.log`. Stopping only the task's PowerShell wrapper left its Python child running; future restarts must verify and stop the actual listener PID before starting the task.
-- Sprawl review: collapsed one duplicate interpretation path; extended existing renderers and prompts, with no new production module.
+- Repository source now generates a query-specific UMAP panel, attaches its actual global community summary, preserves the three example panels below, and serves that request image by an expiring token.
+- The deployment observations below describe the 2026-10-28 static-map deployment; they do not confirm this new request-specific behavior is live.
+- Deploy by restarting the Linux graph API from the updated repository and importing the updated `src/owui_filter.py` into the existing `raxiv_graphrag` Function; verify one image-enabled request before updating this deployment record.
 
-Prior display attempts, failed rewrite, and API dispositions: [deployment history](deployment_2026-10-17.md).
+## Current — 2026-10-28
+
+- Open WebUI Function `raxiv_graphrag` remains active, model-specific, and configured for AGE with the community map enabled. Import source: `src/owui_filter.py`.
+- The Function's standard API address is `http://192.168.3.122:8780`. The prior listener on that port was stale: its `/agent` schema omitted `include_community_map` and it had no `/community-map.png` route. It was replaced with the current repository API source on port 8780.
+- Verified from the Open WebUI Docker container: `GET /health` returned HTTP 200 and `GET /community-map.png` returned HTTP 200, `image/png`, 4,621,966 bytes. Current OpenAPI includes `AgentRequest.include_community_map` and `/community-map.png`.
+- Full image-enabled API retrieval passed for the reported query in 320.42 seconds: AGE backend, 20 evidence sections, map available/included, and a nonempty 8,207-character answer. Reka first stopped at 4,096 tokens; the filter's bounded provider retry excluded Reka and DeepInfra completed at 2,269 tokens.
+- The browser at `192.168.3.18:8080` currently shows the sign-in page in the available browser session, so Open WebUI chat rendering on that host is still unverified. The API request above was submitted directly to the exact configured graph API endpoint.
+- Graph API listener PID is recorded in `.tmp/arxiv_rag_api_owui_current.pid`; startup logs are `.tmp/arxiv_rag_api_owui_current.err.log` and `.tmp/arxiv_rag_api_owui_current.out.log`.
+
+Prior deployment notes are preserved in [deployment history](deployment_2026-10-23.md).

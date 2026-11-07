@@ -6,7 +6,7 @@ Behavioral layer: extend the incumbent pipeline prompt and Filter; no storage, r
 
 - `answer_prompt` inventories canonical document IDs, preserving every section key and source passage; methods aliases count once in that inventory.
 - Final synthesis compares on source-defined criteria, names relevant additional approaches outside the principal table, and separates results from proposals.
-- The pipeline's selected model generates the answer with a 2048-token final allowance; actions/summaries retain 1024 and the shared deadline.
+- The pipeline's selected model generates the answer with a 4096-token final allowance; actions/summaries retain 1024 and the shared deadline. The final synthesis prompt shares 14,000 source characters across sections, with a 1,200-character floor and 6,000-character ceiling; the visible response retains full source passages.
 - Inlet preserves model/term forwarding and request-local metadata, then requests only a short acknowledgement.
 - Outlet displays `report.final` as Model commentary with citation links, eliminating a second interpretation pass.
 - Exact passages live in one expandable Markdown group per canonical API URL; absent URLs use document ID without `_methods`.

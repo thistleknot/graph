@@ -3,7 +3,7 @@
 | ENABLE | Load AGE and set transaction-local ag_catalog lookup. | [mandatory] | R1 |
 | SNAPSHOT | Export relational rows with server-side COPY and load AGE labels before publishing the build. | [mandatory] | R2-R6, R11-R12 |
 | BACKFILL | Stream source rows server-side into AGE's COPY-based graph loader. | [optional] | R6, R11-R12 |
-| EXPAND | Use Cypher to rank bounded neighbors for explicitly selected AGE retrieval. | [optional] | R7-R9 |
+| EXPAND | Resolve seed graph IDs and use separate outgoing/incoming Cypher paths with endpoint indexes. | [optional] | R7-R9, R13 |
 | VALIDATE | Compare the completion marker with the owning relational build. | [contract] | R10 |
 
 R1 The runtime image supplies AGE binaries and extension files; AGE setup restores the caller search_path on success and rolls back on failure.
@@ -18,9 +18,10 @@ R9 JSONB fields remain only for existing non-topological consumers; the original
 R10 The AGE graph marker must match the relational build before AGE retrieval proceeds.
 R11 Snapshot CSV files use internally generated names under PostgreSQL `/tmp/age`, positive IDs (`ord + 1`), and are removed on success or failure.
 R12 The image must grant the PostgreSQL OS user write access to `/tmp/age`; AGE loader null score values remain null properties.
+R13 Neighbor expansion resolves IDs from the Section label ID plus the loader's `ord + 1` entry ID; separate directed queries each cap candidates before a deterministic merge.
 
-CLOSED: Per-edge Cypher endpoint matching is rejected for graph creation: a 10,000-edge batch on 81,473 vertices exceeded three minutes, while AGE's bulk loader loaded and traversed the same shape in 2.0 seconds. AGE does not replace pgvector, relational metadata, or JSONB fields used by active non-traversal consumers. Entity-hop is outside the active /agent path.
-Preconditions: PostgreSQL 18, pgvector, AGE 1.7.0, server-side file COPY permission, and source build rows. Failure modes: missing extension, file permission, loader/count mismatch, Cypher errors, and count mismatch abort the graph transaction.
+CLOSED: Per-edge Cypher endpoint matching is rejected for graph creation: a 10,000-edge batch on 81,473 vertices exceeded three minutes, while AGE's bulk loader loaded the same shape in seconds. The undirected neighbor pattern is also rejected after 57.19-second retrieval and observed full-label scans; directional indexed Cypher is the replacement. AGE does not replace pgvector, relational metadata, or JSONB fields used by active non-traversal consumers. Entity-hop is outside the active /agent path.
+Preconditions: PostgreSQL 18, pgvector, AGE 1.7.0, the documented AGE graph ID layout, server-side file COPY permission, and source build rows. Failure modes: missing extension/label, file permission, loader/count mismatch, Cypher errors, and count mismatch abort the graph transaction.
 """
 from __future__ import annotations
 
@@ -256,7 +257,7 @@ def build_graph(conn, build: int, node_count: int, edge_count: int) -> None:
     """Create one complete AGE graph from its transaction-visible relational rows.
 
     Require: the build's section and edge rows are complete in the caller transaction.
-    Guarantee: create one vertex per ordinal, each SIMILAR_TO relationship, and one completion marker.
+    Guarantee: create one vertex per ordinal, each SIMILAR_TO relationship, analyzed label statistics, and one completion marker.
     Maintain: graph state and source publication commit or roll back together.
     Assert: loaded label row counts equal the declared source counts.
 
@@ -271,7 +272,7 @@ def build_graph(conn, build: int, node_count: int, edge_count: int) -> None:
 
     Raises:
         RuntimeError: If source, AGE labels, or loaded graph counts disagree.
-        psycopg.Error: If server COPY, the AGE loader, or Cypher fails.
+        psycopg.Error: If server COPY, the AGE loader, analysis, or Cypher fails.
 
     Called by:
         `section_store._persist` and `rebuild_from_relational`.
@@ -323,6 +324,12 @@ def build_graph(conn, build: int, node_count: int, edge_count: int) -> None:
             )
             conn.execute(sql.SQL("CREATE INDEX section_ord_idx ON {}.{} ({})").format(
                 sql.Identifier(name), sql.Identifier("Section"), index_expr,
+            ))
+            conn.execute(sql.SQL("ANALYZE {}.{}").format(
+                sql.Identifier(name), sql.Identifier("Section"),
+            ))
+            conn.execute(sql.SQL("ANALYZE {}.{}").format(
+                sql.Identifier(name), sql.Identifier("SIMILAR_TO"),
             ))
 
             marker = _query(
@@ -423,7 +430,7 @@ def require_graph(conn, build: int, node_count: int, edge_count: int) -> None:
 
 
 def neighbours(conn, build: int, seeds: list[int], per_seed: int) -> dict[int, list[dict]]:
-    """Return capped, weight-ranked similarity neighbors through Cypher.
+    """Return capped, weight-ranked similarity neighbors through directed Cypher.
 
     Require: the caller selects AGE and `per_seed` is a nonnegative cap.
     Guarantee: preserve the SQL neighbor fields, stable order, and seed multiplicity.
@@ -440,14 +447,14 @@ def neighbours(conn, build: int, seeds: list[int], per_seed: int) -> dict[int, l
         A mapping from seed ordinal to ordered neighbor property rows.
 
     Raises:
-        RuntimeError: If the build or matching AGE graph is absent.
+        RuntimeError: If the build, matching graph, or Section label is absent.
         psycopg.Error: If AGE traversal fails.
 
     Called by:
         `SectionGraph.neighbours` when its backend is `age`.
 
     Depends on:
-        `require_graph` and `_query`.
+        `require_graph`, `_age_context`, `_query`, and AGE's graph ID layout.
     """
     seeds = [int(seed) for seed in seeds]
     out = {seed: [] for seed in seeds}
@@ -459,32 +466,60 @@ def neighbours(conn, build: int, seeds: list[int], per_seed: int) -> dict[int, l
     if row is None:
         raise RuntimeError(f"section build {build} does not exist")
     require_graph(conn, build, int(row[0]), int(row[1]))
-    query = (
-        "UNWIND $seeds AS seed MATCH (s:Section {ord: seed})-[r:SIMILAR_TO]-(n:Section) "
-        "WHERE NOT n.ord IN $excluded "
-        "WITH seed, n, r ORDER BY seed, r.weight DESC, n.ord "
+    with _age_context(conn):
+        label = conn.execute(
+            "SELECT id FROM ag_catalog.ag_label "
+            "WHERE graph = (SELECT graphid FROM ag_catalog.ag_graph WHERE name = %s) "
+            "AND name = 'Section' AND kind = 'v'",
+            (graph_name(build),),
+        ).fetchone()
+    if label is None:
+        raise RuntimeError(f"AGE graph {graph_name(build)} has no Section vertex label")
+
+    # AGE graph IDs combine the label ID in the high 16 bits and the loader's
+    # per-label ID in the low 48 bits. The snapshot loader assigns ord + 1,
+    # so ID-anchored Cypher avoids AGE's slow property/undirected label scans.
+    label_id = int(label[0])
+    seed_rows = [{"ord": seed, "gid": (label_id << 48) + seed + 1} for seed in seeds]
+    excluded_ids = [item["gid"] for item in seed_rows]
+    params = {"seeds": seed_rows, "excluded_ids": excluded_ids, "limit": int(per_seed)}
+    columns = (
+        "seed ag_catalog.agtype, ord ag_catalog.agtype, weight ag_catalog.agtype, "
+        "dense_sim ag_catalog.agtype, sparse_sim ag_catalog.agtype, sig ag_catalog.agtype"
+    )
+    anchor = "UNWIND $seeds AS seed MATCH (s:Section) WHERE id(s) = seed.gid "
+    projection = (
+        "WITH seed.ord AS seed, n, r ORDER BY seed, r.weight DESC, n.ord "
         "WITH seed, collect({ord: n.ord, weight: r.weight, dense_sim: r.dense_sim, "
         "sparse_sim: r.sparse_sim, sig: r.sig})[0..$limit] AS ranked "
-        "UNWIND ranked AS item "
-        "RETURN seed, item.ord, item.weight, item.dense_sim, item.sparse_sim, item.sig "
-        "ORDER BY seed, item.weight DESC, item.ord"
+        "UNWIND ranked AS item RETURN seed, item.ord, item.weight, item.dense_sim, "
+        "item.sparse_sim, item.sig ORDER BY seed, item.weight DESC, item.ord"
     )
-    rows = _query(
-        conn,
-        build,
-        query,
-        {"seeds": seeds, "excluded": seeds, "limit": int(per_seed)},
-        "seed ag_catalog.agtype, ord ag_catalog.agtype, weight ag_catalog.agtype, "
-        "dense_sim ag_catalog.agtype, sparse_sim ag_catalog.agtype, sig ag_catalog.agtype",
+    # AGE's undirected edge pattern scanned the whole relationship label. Separate
+    # directions let PostgreSQL use the graph label's start_id and end_id indexes;
+    # taking the cap in each direction is sufficient before merging their top-k.
+    queries = (
+        anchor + "MATCH (s)-[r:SIMILAR_TO]->(n:Section) "
+        "WHERE NOT id(n) IN $excluded_ids " + projection,
+        anchor + "MATCH (n:Section)-[r:SIMILAR_TO]->(s) "
+        "WHERE NOT id(n) IN $excluded_ids " + projection,
     )
-    for seed, ord_, weight, dense_sim, sparse_sim, sig in rows:
-        seed_id = int(str(seed))
-        assert seed_id in out
-        out[seed_id].append({
-            "ord": int(str(ord_)),
-            "weight": float(str(weight)),
-            "dense_sim": None if dense_sim is None else float(str(dense_sim)),
-            "sparse_sim": None if sparse_sim is None else float(str(sparse_sim)),
-            "sig": int(str(sig)),
-        })
+    candidates = {seed: {} for seed in seeds}
+    for query in queries:
+        rows = _query(conn, build, query, params, columns)
+        for seed, ord_, weight, dense_sim, sparse_sim, sig in rows:
+            seed_id, neighbor_id = int(str(seed)), int(str(ord_))
+            assert seed_id in candidates
+            candidate = {
+                "ord": neighbor_id,
+                "weight": float(str(weight)),
+                "dense_sim": None if dense_sim is None else float(str(dense_sim)),
+                "sparse_sim": None if sparse_sim is None else float(str(sparse_sim)),
+                "sig": int(str(sig)),
+            }
+            current = candidates[seed_id].get(neighbor_id)
+            if current is None or candidate["weight"] > current["weight"]:
+                candidates[seed_id][neighbor_id] = candidate
+    for seed in seeds:
+        out[seed] = sorted(candidates[seed].values(), key=lambda item: (-item["weight"], item["ord"]))[:per_seed]
     return out

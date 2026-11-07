@@ -2,6 +2,10 @@
 
 Preserved when the current AGE scope and gates were corrected on 2026-10-25.
 
+## Earlier latency posture — superseded 2026-10-25
+
+The design had reported a three-seed SQL/AGE parity pass and treated AGE's roughly 30-second query as an operational risk. A fresh Docker-backed `/agent` comparison later measured 57.19 seconds for AGE versus 5.36 seconds for SQL on the retrieval stage, and the AGE request exhausted its 120-second budget before the agent call. This evidence reopened AGE latency as a serving defect.
+
 ## Requirements
 
 # Apache AGE Retrieval
