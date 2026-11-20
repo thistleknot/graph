@@ -5,7 +5,7 @@
 | RETRIEVE | Inlet sends question, selected terms, model, selected backend, map flag, and bounded API deadline to `/agent` once. | [mandatory] | R2, R5, R9, R15, R18, R21 |
 | AGGREGATE | Auto-classified corpus count jobs are polled and resumed through the durable API job contract. | [optional] | R16-R17 |
 | CHECK | Validate the response discriminator and selected backend contract or stop with the retrieval error. | [mandatory] | R5, R6, R20 |
-| ACKNOWLEDGE | Request only an acknowledgement; outlet displays the selected pipeline model's answer directly. | [mandatory] | R3, R10, R14 |
+| ACKNOWLEDGE | Bound the model acknowledgement request after tool construction; suppress tool calls and cap output tokens. | [mandatory] | R3, R10, R14, R23, R25 |
 | RENDER | Group exact passages by canonical paper, embed the optional request-specific query map, and synchronize client output. | [mandatory] | R4, R7, R10-R13, R21-R22 |
 | GATE | A question the relevance gate rejected is answered with the gate's notice, never from the model's memory. | [mandatory] | R8 |
 
@@ -54,13 +54,18 @@ R18 The Function SHALL pass `timeout_seconds=min(480, max(5, valves.timeout_seco
 R20 Retrieval replies SHALL declare `answer_kind=retrieval`; aggregate job receipts are handled only through the 202 job path and never treated as graph evidence.
 R21 `include_community_map` defaults to true and is sent with each retrieval. If enabled, inlet SHALL require API confirmation that the request map was generated; for a non-rejected query it SHALL also require confirmation that synthesis received it. Inlet SHALL use the response token to render that exact API-served image. If disabled, it SHALL neither request nor render the map.
 R22 The request map SHALL label the user's question, show its accepted global communities and retrieved sections on the corpus UMAP, include the live global community summary, and retain the three example panels below. It SHALL be the same image sent to final synthesis. The renderer SHALL describe it as query-specific context and shall not call it evidence.
-
+R23 When retrieval report metadata is present at the post-tool-construction request hook, the system shall set `tool_choice` to `none` and remove native and legacy tool-call fields.
+R24 If retrieval metadata is absent at that hook, then the system shall leave the request unchanged.
+R25 When retrieval report metadata is present at the request hook, the system shall cap the outgoing completion-token limit at 512 tokens.
 CLOSED: Keep one active Function identity; separate SQL and AGE Function copies drifted and caused the AGE test import to be removed after verification.
 
 CLOSED: This is an in-process Filter Function, not a legacy Pipelines server class or Pipe.
 Keep it model-specific for per-chat opt-in; marking it global forces it on across models.
 The Filter lifecycle calls `inlet` and `outlet`; retrieval is restricted to `inlet`.
 The legacy `Valves.pipelines` model list is not used by global Filter Functions.
+Tool suppression in `inlet` is ineffective because Open WebUI inserts native tools after `inlet`; suppression belongs in the later `request` hook (confirmed in hosted 0.13.2 and the local 0.12.3 Docker image, 2026-11-19).
+Local end-to-end verification (2026-11-19): with Open WebUI 0.12.3 and `raxiv_graphrag` enabled for `qwen/qwen3.6-27b`, the query `harness context handoff between models` reached AGE `/agent`, returned 3 evidence sections from 3 papers in 49.2 seconds, and outlet displayed the graph answer, evidence, query-specific map, and subgraph.
+The same container logs contain two 402 warnings (65,536 and 131,072 requested tokens); their task identity is unknown. They do not negate the observed retrieval/rendering result, and this UI run does not verify the R25 token cap end-to-end.
 The Open WebUI `/api/v1/tasks/queries/completions` endpoint is not used for arXiv retrieval.
 The claim that returned passages are entailment-verified is rejected: `keep_grounded_sentences`
 checks citation keys against the evidence set; the cross-encoder supplies relevance scores.
@@ -88,6 +93,7 @@ from pydantic import BaseModel, Field
 
 log = logging.getLogger(__name__)
 DEFAULT_RAG_API_URL = os.environ.get("ARXIV_RAG_API_URL", "http://192.168.3.122:8780")
+ACK_MAX_TOKENS = 512
 
 
 class Filter:
@@ -775,6 +781,60 @@ class Filter:
                 "type": "status",
                 "data": {"description": description, "done": True},
             })
+        return body
+
+    async def request(
+        self,
+        body: dict[str, Any],
+        __metadata__: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Keep native tools out of a retrieved turn's acknowledgement request.
+
+        Args:
+            body: Open WebUI request after it has attached native tool definitions.
+            __metadata__: Request metadata shared with `inlet` and `outlet`.
+
+        Returns:
+            The request, with tool calling disabled and output bounded on retrieved turns.
+
+        Require:
+            Open WebUI calls this hook after its tool-construction stage.
+
+        Guarantee:
+            Retrieved turns reach the selected model without tool calls and with at most
+            `ACK_MAX_TOKENS`; outlet uses the graph pipeline's saved final answer.
+
+        Maintain:
+            Model, messages, and retrieval metadata stay unchanged.
+
+        Assert:
+            Requests without this filter's retrieval report pass through unchanged.
+        """
+        metadata = (
+            __metadata__
+            if isinstance(__metadata__, dict)
+            else body.get("metadata") or {}
+        )
+        if not isinstance(metadata, dict) or not metadata.get(
+            "_arxiv_retrieval_report"
+        ):
+            return body
+
+        # Open WebUI builds native tools after inlet; request runs after that stage.
+        body["tool_choice"] = "none"
+        for key in ("tools", "functions", "function_call", "parallel_tool_calls"):
+            body.pop(key, None)
+
+        # The provider's acknowledgement is discarded by outlet; cap its reservation
+        # so a model's advertised context limit cannot make this tiny response unaffordable.
+        token_fields = [
+            key for key in ("max_tokens", "max_completion_tokens") if key in body
+        ] or ["max_tokens"]
+        for key in token_fields:
+            requested = body.get(key)
+            if type(requested) is not int or requested < 1:
+                requested = ACK_MAX_TOKENS
+            body[key] = min(requested, ACK_MAX_TOKENS)
         return body
 
     async def outlet(

@@ -9,6 +9,8 @@
 | STATUS | Verify progress, evidence counts, and visible errors before generation. | [mandatory] | T4 |
 | BYPASS | Verify task prompts and duplicate inlet calls do not invoke the agent twice. | [mandatory] | T2 |
 | RENDER | Verify literal source text precedes commentary in legacy content and client output. | [mandatory] | T3, T5, T6 |
+| TOOL-GATE | Verify the post-tool-construction request hook strips native and legacy tools only for retrieved turns. | [mandatory] | T11 |
+| ACK-CAP | Verify retrieved turns cap provider output tokens while preserving lower caps and bypass requests. | [mandatory] | T12 |
 
 T1 The fixture supplies the `arxiv_rag_api.AgentRequest` report shape with passage text on evidence rows.
 T2 The inlet marker is request-local; outlet never calls the agent endpoint.
@@ -20,6 +22,8 @@ T7 Filter R12 groups canonical papers without discarding variants; R13 retains c
 T8 Filter R14 displays report.final rather than another generated interpretation; the selected model remains forwarded to the pipeline.
 T9 Unified Function R18 sends an API deadline in 5..480 seconds and sets HTTP timeout to that deadline plus 10 seconds; R15 matches the selected backend.
 T10 R21 requests the map by default, validates availability/inclusion, renders its API URL, and permits explicit opt-out.
+T11 Filter R23-R24 disables native tool calling only when retrieval report metadata is present, after Open WebUI constructs tools.
+T12 Filter R25 caps retrieved-turn completion limits at 512 without changing lower limits; absent retrieval metadata leaves the body unchanged.
 
 Preconditions: Python, pytest, httpx, and pydantic are installed; no network or database is used.
 Failure modes: any contract drift between the filter and the repository search response fails here.
@@ -33,6 +37,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import owui_filter
+import uploaded
 
 
 def agent_report():
@@ -74,6 +79,83 @@ def agent_report():
         "partials_rejected": [],
         "question_rejected": "",
     }
+
+
+@pytest.mark.parametrize("module", [owui_filter, uploaded])
+@pytest.mark.parametrize(
+    "tool_fields",
+    [
+        {"tools": [{"type": "function", "function": {"name": "search"}}]},
+        {"functions": [{"name": "search"}], "function_call": "auto"},
+        {
+            "tools": [{"type": "function", "function": {"name": "search"}}],
+            "parallel_tool_calls": True,
+        },
+    ],
+)
+def test_request_disables_tool_calls_only_for_retrieved_turns(module, tool_fields):
+    body = {
+        "model": "selected-model",
+        "messages": [{"role": "user", "content": "question"}],
+        **copy.deepcopy(tool_fields),
+    }
+    metadata = {"_arxiv_retrieval_report": agent_report()}
+
+    result = asyncio.run(module.Filter().request(body, __metadata__=metadata))
+
+    assert result is body
+    assert result["tool_choice"] == "none"
+    assert all(
+        field not in result
+        for field in ("tools", "functions", "function_call", "parallel_tool_calls")
+    )
+    assert result["model"] == "selected-model"
+    assert result["messages"][0]["content"] == "question"
+    assert metadata["_arxiv_retrieval_report"]["final"] == agent_report()["final"]
+
+
+@pytest.mark.parametrize("module", [owui_filter, uploaded])
+def test_request_leaves_bypassed_turn_unchanged(module):
+    body = {
+        "model": "selected-model",
+        "messages": [{"role": "user", "content": "### Task:\nMake a title"}],
+        "tools": [{"type": "function", "function": {"name": "search"}}],
+        "max_tokens": 65536,
+    }
+
+    result = asyncio.run(module.Filter().request(body, __metadata__={}))
+
+    assert result is body
+    assert "tool_choice" not in result
+    assert result["tools"][0]["function"]["name"] == "search"
+    assert result["max_tokens"] == 65536
+
+
+@pytest.mark.parametrize("module", [owui_filter, uploaded])
+@pytest.mark.parametrize(
+    "limits, expected",
+    [
+        ({"max_tokens": 65536}, {"max_tokens": 512}),
+        ({"max_tokens": 128}, {"max_tokens": 128}),
+        ({"max_completion_tokens": 65536}, {"max_completion_tokens": 512}),
+        (
+            {"max_tokens": 65536, "max_completion_tokens": 8192},
+            {"max_tokens": 512, "max_completion_tokens": 512},
+        ),
+        ({}, {"max_tokens": 512}),
+    ],
+)
+def test_request_caps_output_tokens_only_for_retrieved_turns(module, limits, expected):
+    body = {
+        "model": "selected-model",
+        "messages": [{"role": "user", "content": "question"}],
+        **limits,
+    }
+    metadata = {"_arxiv_retrieval_report": agent_report()}
+
+    result = asyncio.run(module.Filter().request(body, __metadata__=metadata))
+
+    assert {key: result[key] for key in expected} == expected
 
 
 class FakeResponse:
