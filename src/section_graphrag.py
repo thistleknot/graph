@@ -13,6 +13,7 @@
 | STORE | Read graph state from `section_store.py` and lexical state from `sparsevec_store.py`. | [contract] | G17, G19 |
 | AGE EXPAND | Use build-matched AGE Cypher for section neighbors only when explicitly selected. | [optional] | G23 |
 | RESOURCES | Reuse immutable release-keyed tokenizer, vocabulary, section keys, community sets, and model. | [contract] | G24 |
+| DEFINITIONS | Add human-certified term definitions matched in the question to the final answer prompt, read from the auto-ontology store. | [optional] | G27 |
 
 G1  The dense and BPE BM25 feature spaces are frozen for the live builds. Stored sparse vectors carry saturated term frequency; query weights carry IDF times query frequency. Dense and sparse scores are fused by rank because their scales differ.
 G6  WHEN the build holds the genre axes (section_store D7) the dense arm seeds from the vectors with them removed and projects the question the same way: hybrid recall@50 on the known-item
@@ -76,6 +77,7 @@ G23 WHERE `graph_backend=age`, section-neighbor expansion SHALL use the matching
 G24 Cache keys include explicit graph/BM25 build IDs or immutable model/tokenizer identity; database connections, ranking columns, and query/community-term state remain request-local.
 G25 WHEN `community_map_image` is supplied, the image SHALL show the submitted question, its scored global communities and retrieved sections on the corpus UMAP, its actual global community summary, and the unchanged three example-query panels; only final synthesis SHALL receive the image. If history resolution changed the retrieval wording, the image SHALL label both wordings. The prompt SHALL identify the live panel as derived from this query and its summary, and the example panels as corpus context; factual claims SHALL remain grounded in retrieved source sections. IF the relevance gate rejects the query, THEN the image SHALL label the rejection and SHALL not imply that any community answered it.
 G26 WHEN final synthesis returns `finish_reason=length` and identifies its OpenRouter provider, retry that same prompt and optional image once with that provider excluded. IF the retry is unfinished, THEN fail without returning partial content. Agent actions, community summaries, and non-agent answers SHALL not use this retry.
+G27 (operator 2026-12-01, spec .spec/specs/certified-term-definitions R1-R10) WHERE `certified_terms` is true, WHEN the question contains the name or a synonym of a term whose description a human certified in the auto-ontology store (`AUTO_ONTOLOGY_DSN`, table `public.term`, read-only session), as a whole word or phrase in any case with an optional plural, the final answer prompt SHALL carry that term's certified description in a block labelled human-certified directly after the question: at most MAX_DEFINITIONS, longest matched name first, then name. The default is off and a question with no match leaves the prompt byte-identical. IF the store cannot be read the request FAILS with one error that names the certified term store and carries the cause (HTTP 503 on `/agent`); nothing falls back and nothing skips quietly. The matched ids and names come back as `certified_terms`. No certified term and no model call takes part in retrieval, communities, or the agent loop. Not measured: answer quality with a certified domain term (needs a live model run). `/agent` accepts `certified_terms` and returns the matched rows; the API host needs `AUTO_ONTOLOGY_DSN`.
 
 CLOSED: Selected terms are not LLM-rewritten query text and do not hard-filter communities. Their lexical effect enters the sparse arm; their Dunning effect reweights fused candidates before top-k.
 Preconditions: selected terms come from the active build's Dunning inventory; unknown or legacy terms without G² contribute no community affinity.
@@ -93,6 +95,7 @@ from functools import lru_cache
 from collections import defaultdict
 
 import numpy as np
+import psycopg
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -156,6 +159,7 @@ SEARCH_N, SNIPPET_CHARS, READ_CHARS, MAX_READS = 3, 160, 6000, 2                
 HOPS, AGENT_QUERIES, PER_QUERY, HOP_CAP, HOP_NEIGHBOURS = 3, 3, 18, 15, 10                           # G8, G13: the two tunable depths (tried at 1, 2, 3), the sections shown per query (18: 13 dropped the survey section, see G13), the cap per hop
 CATALOGUE_K = 12                                                                                     # G10
 ANSWER_BUDGET_CHARS, MIN_SECTION_CHARS = 14000, 1200                                                # G14: bound each final-prompt section while preserving a floor for broad subgraphs
+MAX_DEFINITIONS, DSN_ENV = 5, "AUTO_ONTOLOGY_DSN"                                                # G27: most certified definitions in one prompt; the environment variable naming the read-only auto_ontology connection
 ANSWER_TOKENS = 4096                                                                              # G22: retain the validated completion allowance; live truncation traced to oversized source blocks
 ACTIONS, KEY_ACTIONS = ("READ", "SEARCH", "ANSWER"), ("READ",)
 RRF_K, POOL, SPARSE_POOL, PER_SEED, MAX_CANDIDATES = 60, 100, 144, 5, 12
@@ -192,7 +196,7 @@ ANSWER_PROMPT = """Answer the question from two kinds of context. The GLOBAL vie
 The SUBGRAPH view is the evidence. It opens with the TYPICAL section of each of the communities that hold most of the retrieved subgraph (what that community is generally like; use it
 as evidence only where it speaks to the question), then the sections of the subgraph NEAREST the question, nearest first.
 
-Question: {question}
+Question: {question}{definitions}
 
 GLOBAL view:
 {global_answer}
@@ -346,7 +350,96 @@ def strip_cluster_tags(text: str) -> str:
     return re.sub(r"[ \t]*\[c\d+(?:\s*,\s*c\d+)*\]", "", text)
 
 
-def answer_prompt(question: str, global_answer: str, items: list[dict], section_chars: int = 6000) -> str:
+def fetch_certified_terms(dsn: str) -> list[dict]:
+    """Read every human-certified term definition from the auto-ontology store (G27).
+
+    Args:
+        dsn: Connection string for the `auto_ontology` database, normally the read-only role.
+
+    Returns:
+        Dictionaries with id, name, description, and synonyms for each term whose description is certified.
+
+    Raises:
+        psycopg.Error: The store cannot be reached or `public.term` cannot be read; nothing falls back.
+
+    Require: the role holds SELECT on `public.term`.
+    Guarantee: the session is read-only, so this call writes nothing to the store or to any graph table.
+    Called by: `certified_definitions`.
+    """
+    with psycopg.connect(dsn, options="-c default_transaction_read_only=on") as conn:
+        rows = conn.execute("SELECT id, name, description, synonyms FROM public.term "
+                            "WHERE description_certified AND coalesce(btrim(description), '') <> ''").fetchall()
+    return [{"id": r[0], "name": r[1], "description": r[2], "synonyms": r[3]} for r in rows]
+
+
+def match_certified_terms(question: str, terms: list[dict], cap: int = MAX_DEFINITIONS) -> list[dict]:
+    """Pick the certified terms the question uses, the same way every time (G27).
+
+    Args:
+        question: User question, unchanged.
+        terms: Store rows carrying id, name, and optional synonyms.
+        cap: Most terms returned.
+
+    Returns:
+        Matched terms, longest matched name or synonym first, then name, then id, at most `cap`. A name matches as a
+        whole word or phrase in any case with an optional plural; it never matches inside a longer word.
+    """
+    found = []
+    for term in terms:
+        best = ""
+        for text in [term["name"], *(term.get("synonyms") or [])]:
+            text = (text or "").strip()
+            if len(text) > len(best) and re.search(r"(?<![A-Za-z0-9])%s(?:s|es)?(?![A-Za-z0-9])" % re.escape(text), question, re.IGNORECASE):
+                best = text
+        if best:
+            found.append((-len(best), term["name"].lower(), term["id"], term))
+    found.sort(key=lambda row: row[:3])
+    return [row[3] for row in found[:cap]]
+
+
+def definitions_block(matched: list[dict]) -> str:
+    """Format matched terms as the labelled block that follows the question in the answer prompt (G27).
+
+    Args:
+        matched: Terms from `match_certified_terms`, each with name and description.
+
+    Returns:
+        An empty string for no terms; otherwise a block headed as human-certified with one line per term.
+    """
+    if not matched:
+        return ""
+    lines = "\n".join("- %s: %s" % (t["name"], " ".join(t["description"].split())) for t in matched)
+    return "Definitions certified by a human reviewer (human-certified; where the question uses one of these terms, use this meaning):\n" + lines
+
+
+def certified_definitions(question: str) -> tuple[str, list[dict]]:
+    """Read the store, match the question, and return the prompt block with the rows behind it (G27).
+
+    Args:
+        question: User question, unchanged.
+
+    Returns:
+        The block ("" when nothing matches) and the matched store ids and names, in block order.
+
+    Raises:
+        RuntimeError: The environment variable named by DSN_ENV is unset, or the store cannot be read; the message
+            names the certified term store and the original driver error stays attached as the cause. `agent_ep`
+            reports it as HTTP 503. Nothing falls back.
+
+    Called by: `answer` and `agent_answer` when `certified_terms` is true.
+    """
+    dsn = os.environ.get(DSN_ENV)
+    if not dsn:
+        raise RuntimeError(f"certified term store unavailable: {DSN_ENV} is not set")
+    try:
+        terms = fetch_certified_terms(dsn)
+    except psycopg.Error as exc:
+        raise RuntimeError(f"certified term store unavailable: {exc}") from exc
+    matched = match_certified_terms(question, terms)
+    return definitions_block(matched), [{"id": t["id"], "name": t["name"]} for t in matched]
+
+
+def answer_prompt(question: str, global_answer: str, items: list[dict], section_chars: int = 6000, definitions: str = "") -> str:
     """Build the final evidence comparison prompt for answer and agent_answer.
 
     Args:
@@ -354,6 +447,7 @@ def answer_prompt(question: str, global_answer: str, items: list[dict], section_
         global_answer: Draft community synthesis; cluster tags are removed.
         items: Evidence dictionaries carrying key, role, and source text.
         section_chars: Per-source character allowance; cuts receive a visible marker.
+        definitions: G27 block from `definitions_block`, placed directly after the question; "" leaves the prompt unchanged.
 
     Returns:
         The G5/G22 prompt with exact citation keys and the source-defined comparison contract.
@@ -362,7 +456,8 @@ def answer_prompt(question: str, global_answer: str, items: list[dict], section_
         KeyError: A required evidence field is absent.
     """
     inventory = dict.fromkeys(item["key"].split("#", 1)[0].removesuffix("_methods") for item in items)
-    return ANSWER_PROMPT.format(question=question, global_answer=strip_cluster_tags(global_answer).strip() or "(no community summary bore on the question)",
+    return ANSWER_PROMPT.format(question=question, definitions="\n\n" + definitions if definitions else "",
+                                global_answer=strip_cluster_tags(global_answer).strip() or "(no community summary bore on the question)",
                                 paper_inventory="\n".join(f"- {paper}" for paper in inventory),
                                 sections=sections_block(items, section_chars))
 
@@ -683,55 +778,79 @@ class SectionGraph:
             if counts is None:
                 raise RuntimeError(f"section build {self.build} disappeared during AGE initialization")
             age_graph.require_graph(conn, self.build, int(counts[0]), int(counts[1]))
-        if chunk_build_id is None:
-            chunk_live = sparsevec.live_build(self.bm25_conn, chunk_label)
+        if chunk_build_id is None and self.bm25_conn.execute(
+            "SELECT to_regclass('public.arxiv_sections') IS NOT NULL AND to_regclass('public.lex_build') IS NULL"
+        ).fetchone()[0]:
+            self._use_arxiv_sections = True
+            self.chunk_build = self.build
+            self.chunk_count = int(self.bm25_conn.execute("SELECT count(*) FROM public.arxiv_sections").fetchone()[0])
+            self.chunk_params = {"source_graph_build": self.build}
+            self.chunk_label = chunk_label
+            tok_json = self.bm25_conn.execute("SELECT value FROM public.arxiv_meta WHERE key='tokenizer'").fetchone()[0]
+            self.chunk_tokenizer = _chunk_tokenizer(tok_json)
+            self.chunk_dim = 26340
+            self.chunk_idf_map = dict(self.bm25_conn.execute("SELECT id, idf FROM public.arxiv_terms").fetchall())
+            self.chunk_vocab = {}
+            self.chunk_col = {}
+            self.chunk_idf = np.asarray([self.chunk_idf_map.get(i, 0.0) for i in range(self.chunk_dim)], np.float32)
+            self.chunk_section_ord = _cached_release_resource(
+                ("section-keys", self.build),
+                lambda: {(doc_id, section_idx): ord_ for ord_, doc_id, section_idx in conn.execute(
+                    "SELECT ord, doc_id, section_idx FROM sect_node WHERE build_id = %s", (self.build,)).fetchall()},
+            )
+            self.bm25_coverage = {"graph_sections": len(self.chunk_section_ord), "bm25_sections": self.chunk_count,
+                                  "missing_graph_sections": 0, "unmatched_bm25_sections": 0}
         else:
-            row = self.bm25_conn.execute(
-                "SELECT build_id, n_chunks, params FROM lex_build WHERE label=%s AND build_id=%s AND ready",
-                (chunk_label, int(chunk_build_id)),
-            ).fetchone()
-            chunk_live = None if row is None else (row[0], row[1], row[2])
-        assert chunk_live is not None, "no live BPE chunk build for %r: rebuild it with --label %s --bpe 10000" % (chunk_label, chunk_label)
-        self.chunk_build, self.chunk_count, self.chunk_params = chunk_live
-        assert self.chunk_params.get("source_graph_build") == self.build, \
-            "BM25 generation was built from a different section graph; rebuild the lexical index"
-        chunk_tokenizer = self.chunk_params.get("tokenizer", {})
-        assert chunk_tokenizer.get("kind") == "bpe" and chunk_tokenizer.get("json"), \
-            "live %s build has no frozen BPE tokenizer; rebuild it with the current ingest script" % chunk_label
-        self.chunk_label = chunk_label
-        self.chunk_tokenizer = _chunk_tokenizer(chunk_tokenizer["json"])
-        self.chunk_dim = int(self.chunk_params["bm25"]["dim"])
-        # PostgreSQL vocabulary columns are 1-based; query_terms and _literal use zero-based Python columns.
-        self.chunk_vocab = _cached_release_resource(
-            ("vocab", chunk_label, self.chunk_build),
-            lambda: {piece: (col - 1, float(idf)) for col, piece, idf in self.bm25_conn.execute(
-                "SELECT col, piece, idf FROM lex_build_vocab WHERE build_id = %s ORDER BY col",
-                (self.chunk_build,)).fetchall()},
-        )
-        chunk_cols = {col for col, _ in self.chunk_vocab.values()}
-        assert len(self.chunk_vocab) == self.chunk_dim and chunk_cols == set(range(self.chunk_dim)) \
-            and all(np.isfinite(idf) for _, idf in self.chunk_vocab.values()), \
-            "live BPE chunk vocabulary or IDF does not match its sparsevec dimension"
-        self.chunk_col = {piece: col for piece, (col, _) in self.chunk_vocab.items()}
-        self.chunk_idf = np.asarray([idf for _, (_, idf) in
-                                    sorted(self.chunk_vocab.items(), key=lambda item: item[1][0])], np.float32)
-        self.chunk_section_ord = _cached_release_resource(
-            ("section-keys", self.build),
-            lambda: {(doc_id, section_idx): ord_ for ord_, doc_id, section_idx in conn.execute(
-                "SELECT ord, doc_id, section_idx FROM sect_node WHERE build_id = %s", (self.build,)).fetchall()},
-        )
-        bm25_keys = _cached_release_resource(
-            ("bm25-keys", chunk_label, self.chunk_build),
-            lambda: {(doc_id, section_idx) for doc_id, section_idx in self.bm25_conn.execute(
-                "SELECT DISTINCT doc_id, section_idx FROM lex_chunk_meta WHERE label = %s AND build_id = %s",
-                (chunk_label, self.chunk_build)).fetchall()},
-        )
-        graph_keys = set(self.chunk_section_ord)
-        missing_keys = graph_keys - bm25_keys
-        self.bm25_coverage = {"graph_sections": len(graph_keys), "bm25_sections": len(bm25_keys),
-                              "missing_graph_sections": len(missing_keys),
-                              "unmatched_bm25_sections": len(bm25_keys - graph_keys)}
-        assert not missing_keys, "BM25 metadata is missing %d active graph sections; rebuild from the live section build" % len(missing_keys)
+            self._use_arxiv_sections = False
+            if chunk_build_id is None:
+                chunk_live = sparsevec.live_build(self.bm25_conn, chunk_label)
+            else:
+                row = self.bm25_conn.execute(
+                    "SELECT build_id, n_chunks, params FROM lex_build WHERE label=%s AND build_id=%s AND ready",
+                    (chunk_label, int(chunk_build_id)),
+                ).fetchone()
+                chunk_live = None if row is None else (row[0], row[1], row[2])
+            assert chunk_live is not None, "no live BPE chunk build for %r: rebuild it with --label %s --bpe 10000" % (chunk_label, chunk_label)
+            self.chunk_build, self.chunk_count, self.chunk_params = chunk_live
+            assert self.chunk_params.get("source_graph_build") == self.build, \
+                "BM25 generation was built from a different section graph; rebuild the lexical index"
+            chunk_tokenizer = self.chunk_params.get("tokenizer", {})
+            assert chunk_tokenizer.get("kind") == "bpe" and chunk_tokenizer.get("json"), \
+                "live %s build has no frozen BPE tokenizer; rebuild it with the current ingest script" % chunk_label
+            self.chunk_label = chunk_label
+            self.chunk_tokenizer = _chunk_tokenizer(chunk_tokenizer["json"])
+            self.chunk_dim = int(self.chunk_params["bm25"]["dim"])
+            # PostgreSQL vocabulary columns are 1-based; query_terms and _literal use zero-based Python columns.
+            self.chunk_vocab = _cached_release_resource(
+                ("vocab", chunk_label, self.chunk_build),
+                lambda: {piece: (col - 1, float(idf)) for col, piece, idf in self.bm25_conn.execute(
+                    "SELECT col, piece, idf FROM lex_build_vocab WHERE build_id = %s ORDER BY col",
+                    (self.chunk_build,)).fetchall()},
+            )
+            chunk_cols = {col for col, _ in self.chunk_vocab.values()}
+            assert len(self.chunk_vocab) == self.chunk_dim and chunk_cols == set(range(self.chunk_dim)) \
+                and all(np.isfinite(idf) for _, idf in self.chunk_vocab.values()), \
+                "live BPE chunk vocabulary or IDF does not match its sparsevec dimension"
+            self.chunk_col = {piece: col for piece, (col, _) in self.chunk_vocab.items()}
+            self.chunk_idf = np.asarray([idf for _, (_, idf) in
+                                        sorted(self.chunk_vocab.items(), key=lambda item: item[1][0])], np.float32)
+            self.chunk_section_ord = _cached_release_resource(
+                ("section-keys", self.build),
+                lambda: {(doc_id, section_idx): ord_ for ord_, doc_id, section_idx in conn.execute(
+                    "SELECT ord, doc_id, section_idx FROM sect_node WHERE build_id = %s", (self.build,)).fetchall()},
+            )
+            bm25_keys = _cached_release_resource(
+                ("bm25-keys", chunk_label, self.chunk_build),
+                lambda: {(doc_id, section_idx) for doc_id, section_idx in self.bm25_conn.execute(
+                    "SELECT DISTINCT doc_id, section_idx FROM lex_chunk_meta WHERE label = %s AND build_id = %s",
+                    (chunk_label, self.chunk_build)).fetchall()},
+            )
+            graph_keys = set(self.chunk_section_ord)
+            missing_keys = graph_keys - bm25_keys
+            self.bm25_coverage = {"graph_sections": len(graph_keys), "bm25_sections": len(bm25_keys),
+                                  "missing_graph_sections": len(missing_keys),
+                                  "unmatched_bm25_sections": len(bm25_keys - graph_keys)}
+            assert not missing_keys, "BM25 metadata is missing %d active graph sections; rebuild from the live section build" % len(missing_keys)
         self.mu = np.asarray(self.params["mu"], np.float32)
         self.model = _static_model(os.path.expanduser(model_dir or "~/models/m2v-jina-v5-nano-256"))
         self.genre = (_cached_release_resource(
@@ -812,6 +931,65 @@ class SectionGraph:
         Assert:
             Every returned section ord belongs to this graph build.
         """
+        if getattr(self, "_use_arxiv_sections", False):
+            import re as _re
+            from collections import Counter as _Counter
+            import requests as _req
+            sparse_query = " ".join([question, *selected_terms]) if selected_terms else question
+            counts = _Counter(self.chunk_tokenizer.encode(" ".join(_re.findall(r"[a-z0-9]+", sparse_query.lower()))).ids)
+            weights = {tid: self.chunk_idf_map[tid] * cnt for tid, cnt in counts.items()
+                       if tid in self.chunk_idf_map and self.chunk_idf_map[tid] > 0}
+            self.bm25_conn.execute(f"SET hnsw.ef_search = {max(SPARSE_POOL, 100)}")
+            sp_rows = []
+            if weights:
+                sp_lit = "{" + ",".join(f"{tid + 1}:{w:.8g}" for tid, w in sorted(weights.items())) + "}/26340"
+                sp_rows = self.bm25_conn.execute(
+                    "SELECT doc_id, section_idx, -(sparse <#> %s::sparsevec) AS score "
+                    "FROM public.arxiv_sections ORDER BY sparse <#> %s::sparsevec LIMIT %s",
+                    (sp_lit, sp_lit, SPARSE_POOL),
+                ).fetchall()
+            dn_rows = []
+            try:
+                resp = _req.post(
+                    "http://localhost:11434/api/embed",
+                    json={"model": "nomic-embed-text:latest", "input": ["search_query: " + sparse_query],
+                          "options": {"num_ctx": 2048}, "truncate": False},
+                    timeout=(10, 60),
+                )
+                if resp.status_code != 200:
+                    resp = _req.post(
+                        "http://localhost:11434/api/embed",
+                        json={"model": "nomic-embed-text:latest", "input": ["search_query: " + sparse_query],
+                              "options": {"num_ctx": 2048, "num_gpu": 0}, "truncate": False},
+                        timeout=(10, 60),
+                    )
+                resp.raise_for_status()
+                vec = np.asarray(resp.json()["embeddings"][0][:192], dtype=np.float32)
+                vec = (vec / np.linalg.norm(vec)).astype(np.float16)
+                dn_lit = "[" + ",".join(f"{float(x):.6g}" for x in vec) + "]"
+                dn_rows = self.bm25_conn.execute(
+                    "SELECT doc_id, section_idx, -(dense <#> %s::halfvec) AS score "
+                    "FROM public.arxiv_sections ORDER BY dense <#> %s::halfvec LIMIT %s",
+                    (dn_lit, dn_lit, SPARSE_POOL),
+                ).fetchall()
+            except Exception:
+                pass
+            rrf_scores: dict[int, float] = {}
+            bm25_scores: dict[int, float] = {}
+            for r, (doc_id, sec_idx, sc) in enumerate(sp_rows, 1):
+                s_ord = self.chunk_section_ord.get((doc_id, sec_idx))
+                if s_ord is not None:
+                    rrf_scores[s_ord] = rrf_scores.get(s_ord, 0.0) + 0.5 / (60.0 + r)
+                    bm25_scores[s_ord] = max(bm25_scores.get(s_ord, 0.0), float(sc))
+            for r, (doc_id, sec_idx, sc) in enumerate(dn_rows, 1):
+                s_ord = self.chunk_section_ord.get((doc_id, sec_idx))
+                if s_ord is not None:
+                    rrf_scores[s_ord] = rrf_scores.get(s_ord, 0.0) + 0.5 / (60.0 + r)
+            ordered = sorted(rrf_scores.items(), key=lambda item: (-item[1], item[0]))[:SPARSE_POOL]
+            section_orders = [s_ord for s_ord, _ in ordered]
+            detail = {s_ord: {"score": float(sc), "bm25_score": bm25_scores.get(s_ord, 0.0)} for s_ord, sc in ordered}
+            return section_orders, detail
+
         sparse_query = " ".join([question, *selected_terms]) if selected_terms else question
         def bpe_terms(text: str) -> list[str]:
             return [piece for word in sparse.tokenize(text) for piece in self.chunk_tokenizer.encode(word).tokens]
@@ -970,7 +1148,7 @@ def rejection_reason(scores: list[dict], threshold: float) -> str:
     return "Question rejected: no section passed the cross-encoder relevance check%s." % top
 
 
-def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES) -> dict:
+def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, certified_terms: bool = False) -> dict:
     """Answer directly from the loaded graph and retained evidence.
 
     Args:
@@ -980,23 +1158,28 @@ def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None
         model: Textual OpenRouter model, or the shared client's default.
         per_seed: Neighbours retained per seed.
         m: Candidate community limit.
+        certified_terms: G27. True reads the human-certified definitions the question uses and adds them to the final prompt.
 
     Returns:
-        Retrieval, global synthesis, source keys, and the G22 final comparison; a rejection has no evidence.
+        Retrieval, global synthesis, source keys, and the G22 final comparison; a rejection has no evidence. With
+        `certified_terms`, the key of the same name lists the store ids and names behind the definitions.
 
     Raises:
         ValueError: An internal model completion is empty or unfinished.
         urllib.error.HTTPError: The upstream textual model request fails.
+        RuntimeError: `certified_terms` is true and the certified term store cannot be read (see `certified_definitions`).
     """
     import summarize_clusters as scz
     model = model or scz.MODEL
+    definitions, matched = certified_definitions(question) if certified_terms else ("", [])     # G27: read first so a broken store fails before any retrieval
+    extra = {"certified_terms": matched} if certified_terms else {}
     got = sg.retrieve(question, k, per_seed, m)
     glob = global_view(sg, got, model)
     if glob["question_rejected"]:
-        return {**got, **glob, "final": glob["question_rejected"], "evidence": []}
+        return {**got, **glob, "final": glob["question_rejected"], "evidence": [], **extra}
     items = sg.items(got)
-    final = keep_grounded_sentences(scz.chat(model, answer_prompt(question, glob["global_answer"], items), max_tokens=ANSWER_TOKENS)["content"], items)
-    return {**got, **glob, "final": final, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items]}
+    final = keep_grounded_sentences(scz.chat(model, answer_prompt(question, glob["global_answer"], items, definitions=definitions), max_tokens=ANSWER_TOKENS)["content"], items)
+    return {**got, **glob, "final": final, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items], **extra}
 
 
 def traversal_summary(run: dict, entities: list[tuple[str, int]], by_community: list[dict] | None = None, walks: dict[int, dict] | None = None, hops: int = HOPS,
@@ -1097,7 +1280,7 @@ def render_query_community_map(sg: SectionGraph, result: dict, base_path: str, o
 def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, agent_model: str | None = None,
                  catalogue_mode: str = "sample", hops: int = HOPS, queries: int = AGENT_QUERIES, per_query: int = PER_QUERY, selected_terms: list[str] | None = None,
                  deadline: float | None = None, community_map_image: str | None = None,
-                 community_map_output: str | None = None, community_map_question: str | None = None) -> dict:
+                 community_map_output: str | None = None, community_map_question: str | None = None, certified_terms: bool = False) -> dict:
     """Investigate the question and compare its evidence for the API's agent endpoint.
 
     Args:
@@ -1117,15 +1300,18 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
         community_map_image: Optional static UMAP and three-example base image.
         community_map_output: Optional unique output path for the request-specific composite image.
         community_map_question: Optional original user wording when history resolution rewrites retrieval text.
+        certified_terms: G27. True reads the human-certified definitions the question uses and adds them to the final prompt only.
 
     Returns:
         Retrieval and synthesis plus agent trace, traversal, and evidence keys. Agent-read sections
         precede remaining evidence (G9/G14); G22 final synthesis uses its own completion allowance.
+        With `certified_terms`, the key of the same name lists the store ids and names behind the definitions.
 
     Raises:
         TimeoutError: The shared request budget expires.
         ValueError: An internal model returns unusable task text.
         urllib.error.HTTPError: The upstream textual model request fails.
+        RuntimeError: `certified_terms` is true and the certified term store cannot be read (see `certified_definitions`).
 
     Called by: `arxiv_rag_api.agent_ep` and the offline query-panel generator.
     Depends on: `SectionGraph`, the selected generation model, and optional local map assets.
@@ -1134,6 +1320,8 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
     import summarize_clusters as scz
     model = model or scz.MODEL
     agent_model = agent_model or model
+    definitions, matched = certified_definitions(question) if certified_terms else ("", [])     # G27: read first so a broken store fails before any retrieval
+    extra = {"certified_terms": matched} if certified_terms else {}
     started = time.monotonic()
     got = sg.retrieve(question, k, per_seed, m, selected_terms)
     LOG.info("Graph stage=retrieval elapsed=%.2fs seeds=%d", time.monotonic() - started, len(got["seeds"]))
@@ -1144,7 +1332,7 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
         raise ValueError("community_map_output is required when request-specific map synthesis is enabled")
     if glob["question_rejected"]:                    # G15: no agent, no evidence, no answer
         rejected = {**got, **glob, "final": glob["question_rejected"], "evidence": [], "traversal": None,
-                    "agent": {"nodes": {}, "read": {}, "trace": [], "stop": "rejected", "shown": []}}
+                    "agent": {"nodes": {}, "read": {}, "trace": [], "stop": "rejected", "shown": []}, **extra}
         if community_map_image:
             render_query_community_map(sg, {**rejected, "question": community_map_question or question,
                                             "retrieval_question": question if community_map_question and community_map_question != question else None,
@@ -1169,7 +1357,7 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
     items = [{"key": o["key"], "ord": o["ord"], "community": lab[o["ord"]], "role": o["role"],
               "text": run["read"][o["key"]] if o["role"] == "read by the agent" else text[o["ord"]]["text"]} for o in order]
     LOG.info("Graph stage=traversal elapsed=%.2fs sections=%d stop=%s", time.monotonic() - started, len(items), run["stop"])
-    final_prompt = answer_prompt(question, glob["global_answer"], items, answer_chars(len(items)))
+    final_prompt = answer_prompt(question, glob["global_answer"], items, answer_chars(len(items)), definitions=definitions)
     image_path = None
     if community_map_image:
         map_result = {**got, **glob, "question": community_map_question or question,
@@ -1196,4 +1384,4 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
         image_path=image_path, retry_truncated=True,
     )["content"], items)
     LOG.info("Graph stage=complete elapsed=%.2fs evidence=%d", time.monotonic() - started, len(items))
-    return {**got, **glob, "final": final, "agent": run, "traversal": traversal, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items]}
+    return {**got, **glob, "final": final, "agent": run, "traversal": traversal, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items], **extra}

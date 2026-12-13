@@ -57,6 +57,7 @@ R22 The request map SHALL label the user's question, show its accepted global co
 R23 When retrieval report metadata is present at the post-tool-construction request hook, the system shall set `tool_choice` to `none` and remove native and legacy tool-call fields.
 R24 If retrieval metadata is absent at that hook, then the system shall leave the request unchanged.
 R25 When retrieval report metadata is present at the request hook, the system shall cap the outgoing completion-token limit at 512 tokens.
+R26 The Function SHALL send its `certified_terms` valve (default false; section_graphrag G27) in every `/agent` request. When true, the API adds human-certified term definitions the question uses to the final prompt and an unreadable store fails the request with the API's 503.
 CLOSED: Keep one active Function identity; separate SQL and AGE Function copies drifted and caused the AGE test import to be removed after verification.
 
 CLOSED: This is an in-process Filter Function, not a legacy Pipelines server class or Pipe.
@@ -156,8 +157,16 @@ class Filter:
             description="Neighbor traversal backend; AGE is the default, SQL remains available.",
         )
         include_community_map: bool = Field(
-            default=True,
-            description="Send the repository's section-map image to final synthesis and show it in the answer.",
+            default=False,
+            description="Optional: send the repository's section-map image to final synthesis and show it in the answer.",
+        )
+        include_methods: bool = Field(
+            default=False,
+            description="Optional: also retrieve extracted methods from public.arxiv_methods for any paper referenced.",
+        )
+        certified_terms: bool = Field(
+            default=False,
+            description="Add human-certified term definitions from the auto-ontology store to the final prompt; the API host needs AUTO_ONTOLOGY_DSN or the request fails with 503.",
         )
         rag_api_url: str = Field(
             default=DEFAULT_RAG_API_URL,
@@ -640,6 +649,8 @@ class Filter:
                         "timeout_seconds": api_timeout,
                         "graph_backend": graph_backend,
                         "include_community_map": self.valves.include_community_map,
+                        "include_methods": self.valves.include_methods,
+                        "certified_terms": self.valves.certified_terms,
                         "answer_kind": "auto",
                     },
                     headers=headers,
@@ -736,11 +747,22 @@ class Filter:
             doc_id = section_data.get("doc_id") or evidence.get("key", "").split("#", 1)[0]
             if doc_id:
                 paper_ids.add(section_data.get("url") or doc_id.removesuffix("_methods"))
-        context = (
-            "The selected model has already answered this question inside the graph pipeline. "
-            "The application will display that pipeline answer and its exact retrieved passages directly. "
-            "Return exactly: Retrieval complete. Do not add another interpretation or repeat the answer."
-        )
+        if report.get("synthesize"):
+            passages = "\n\n".join(
+                f"[{ev.get('key')}] ({ev.get('section_title') or 'section'})\n{ev.get('text', '')}"
+                for ev in evidence_rows
+            )
+            context = (
+                "Use only the following arXiv section graph (OWL-TOON) and retrieved passages to answer the user's question. "
+                "Cite supporting passages using [doc_id#section_idx].\n\n"
+                f"{report.get('final', '')}\n\n{passages}"
+            )
+        else:
+            context = (
+                "The selected model has already answered this question inside the graph pipeline. "
+                "The application will display that pipeline answer and its exact retrieved passages directly. "
+                "Return exactly: Retrieval complete. Do not add another interpretation or repeat the answer."
+            )
         if report.get("answer_kind") == "semantic_aggregate":
             context = (
                 "The corpus-wide tally is complete. Return exactly the supplied aggregate answer and its uncertainty; "
@@ -815,9 +837,8 @@ class Filter:
             if isinstance(__metadata__, dict)
             else body.get("metadata") or {}
         )
-        if not isinstance(metadata, dict) or not metadata.get(
-            "_arxiv_retrieval_report"
-        ):
+        report = metadata.get("_arxiv_retrieval_report")
+        if not isinstance(metadata, dict) or not report:
             return body
 
         # Open WebUI builds native tools after inlet; request runs after that stage.
@@ -825,16 +846,17 @@ class Filter:
         for key in ("tools", "functions", "function_call", "parallel_tool_calls"):
             body.pop(key, None)
 
-        # The provider's acknowledgement is discarded by outlet; cap its reservation
-        # so a model's advertised context limit cannot make this tiny response unaffordable.
-        token_fields = [
-            key for key in ("max_tokens", "max_completion_tokens") if key in body
-        ] or ["max_tokens"]
-        for key in token_fields:
-            requested = body.get(key)
-            if type(requested) is not int or requested < 1:
-                requested = ACK_MAX_TOKENS
-            body[key] = min(requested, ACK_MAX_TOKENS)
+        # The provider's acknowledgement is discarded by outlet unless synthesize=True;
+        # cap its reservation only on pipeline-synthesized turns.
+        if not (isinstance(report, dict) and report.get("synthesize")):
+            token_fields = [
+                key for key in ("max_tokens", "max_completion_tokens") if key in body
+            ] or ["max_tokens"]
+            for key in token_fields:
+                requested = body.get(key)
+                if type(requested) is not int or requested < 1:
+                    requested = ACK_MAX_TOKENS
+                body[key] = min(requested, ACK_MAX_TOKENS)
         return body
 
     async def outlet(
@@ -889,7 +911,8 @@ class Filter:
             if notice:
                 rendered = notice + visible
             else:
-                commentary = self._rewrite_citations(str(report.get("final") or ""), report)
+                raw_commentary = text if report.get("synthesize") and text.strip() else str(report.get("final") or "")
+                commentary = self._rewrite_citations(raw_commentary, report)
                 rendered = visible + "\n\n### Model commentary\n\n" + commentary
             target[field] = rendered + self._render_graph_cards(report)
 

@@ -37,6 +37,7 @@ A2 Every accepted evidence row carries its key, ordinal, role, passage text, and
      is not an entailment check, and rejected questions continue to return no accepted evidence.
 A3 `/community-terms` exposes the live section build's stored Dunning term/G² records for the user dropdown. `/agent` accepts `selected_terms`; it leaves the original question intact, forwards terms to lexical/community ranking, and returns the selected terms plus adjusted seed scores. Unknown terms are ignored by the retriever and reported.
 A4 `/agent` establishes one monotonic deadline (timeout_seconds, default 180, range 5–480) before resolving history. Timeouts return HTTP 504; upstream model errors and empty/unfinished replies return HTTP 502. They never become successful evidence reports.
+A5 `/agent` accepts `certified_terms` (default false; section_graphrag G27). When true, human-certified term definitions from the auto-ontology store (`AUTO_ONTOLOGY_DSN`) that the question uses are added to the final prompt and the matched store ids and names return as `certified_terms`; an unreadable store returns HTTP 503. Without the field the request, the call, and the report are unchanged.
 Q7 API startup must verify a live build, load and validate the BPE chunk sparsevec build, vocabulary/IDF, and frozen tokenizer metadata, load the dense query embedder, and load the cross-encoder with a warm
     inference before it reports ready; text-only model imports must ignore unused torchvision/torchaudio packages;
     missing database or model prerequisites fail startup, not the first query.
@@ -277,6 +278,106 @@ def search(conn, label: str, st: dict, query: str, k: int = DEFAULT_K, mode: str
         r["junk_chunks_omitted"] = omitted
         r["community"] = comm.get(r["matched_ords"][0])
     return {"query": query, "mode": mode, "build": st["build"], "results": results, "warnings": warnings}
+
+
+_ARXIV_SECTIONS_CACHE: dict[str, Any] = {}
+
+
+def _load_arxiv_sections_vocab(bm25_conn):
+    if "tok" not in _ARXIV_SECTIONS_CACHE:
+        from tokenizers import Tokenizer as _Tokenizer
+        tok_row = bm25_conn.execute("SELECT value FROM public.arxiv_meta WHERE key = 'tokenizer'").fetchone()
+        if tok_row is None:
+            raise HTTPException(503, "public.arxiv_meta tokenizer missing")
+        _ARXIV_SECTIONS_CACHE["tok"] = _Tokenizer.from_str(tok_row[0])
+        _ARXIV_SECTIONS_CACHE["idf"] = dict(bm25_conn.execute("SELECT id, idf FROM public.arxiv_terms").fetchall())
+    return _ARXIV_SECTIONS_CACHE["tok"], _ARXIV_SECTIONS_CACHE["idf"]
+
+
+def search_arxiv_sections(bm25_conn, query: str, k: int = DEFAULT_K, mode: str = "hybrid",
+                          max_chars: int | None = DEFAULT_MAX_CHARS, rrf_weight: float = 0.5,
+                          collection: str = "sections") -> dict:
+    """Query `public.arxiv_sections` or `public.arxiv_methods` (192d nomic + BPE sparsevec(26340) + 0.5 RRF)."""
+    import re as _re
+    from collections import Counter as _Counter
+    import requests as _req
+
+    table_map = {"sections": "public.arxiv_sections", "methods": "public.arxiv_methods"}
+    table = table_map.get(collection)
+    if table is None:
+        raise HTTPException(400, f"unknown collection: {collection!r}")
+    tok, idf = _load_arxiv_sections_vocab(bm25_conn)
+    pool = max(POOL_PER_K * k, 100)
+    bm25_conn.execute(f"SET hnsw.ef_search = {max(pool, 100)}")
+
+    warnings: list[str] = []
+    arms: dict[str, list[tuple[int, int]]] = {}
+    if mode in ("hybrid", "sparse"):
+        counts = _Counter(tok.encode(" ".join(_re.findall(r"[a-z0-9]+", query.lower()))).ids)
+        weights = {tid: idf[tid] * cnt for tid, cnt in counts.items() if tid in idf and idf[tid] > 0}
+        if not weights:
+            arms["sparse"] = []
+            warnings.append("no query term in the BPE vocabulary: the sparse arm is empty")
+        else:
+            sp_lit = "{" + ",".join(f"{tid + 1}:{w:.8g}" for tid, w in sorted(weights.items())) + "}/26340"
+            arms["sparse"] = bm25_conn.execute(
+                f"SELECT record_id, part_idx FROM {table} ORDER BY sparse <#> %s::sparsevec LIMIT %s",
+                (sp_lit, pool),
+            ).fetchall()
+    if mode in ("hybrid", "dense"):
+        try:
+            resp = _req.post(
+                "http://localhost:11434/api/embed",
+                json={"model": "nomic-embed-text:latest", "input": ["search_query: " + query],
+                      "options": {"num_ctx": 2048}, "truncate": False},
+                timeout=(10, 60),
+            )
+            if resp.status_code != 200:
+                resp = _req.post(
+                    "http://localhost:11434/api/embed",
+                    json={"model": "nomic-embed-text:latest", "input": ["search_query: " + query],
+                          "options": {"num_ctx": 2048, "num_gpu": 0}, "truncate": False},
+                    timeout=(10, 60),
+                )
+            resp.raise_for_status()
+            vec = np.asarray(resp.json()["embeddings"][0][:192], dtype=np.float32)
+            vec = (vec / np.linalg.norm(vec)).astype(np.float16)
+            dn_lit = "[" + ",".join(f"{float(x):.6g}" for x in vec) + "]"
+            arms["dense"] = bm25_conn.execute(
+                f"SELECT record_id, part_idx FROM {table} ORDER BY dense <#> %s::halfvec LIMIT %s",
+                (dn_lit, pool),
+            ).fetchall()
+        except Exception as exc:
+            arms["dense"] = []
+            warnings.append(f"dense arm unavailable ({type(exc).__name__}: {exc})")
+
+    scores: dict[tuple[int, int], float] = {}
+    if "sparse" in arms:
+        w_sp = 1.0 if mode == "sparse" else (1.0 - rrf_weight)
+        for rank, key in enumerate(arms["sparse"], 1):
+            scores[key] = scores.get(key, 0.0) + w_sp / (RRF_K + rank)
+    if "dense" in arms:
+        w_dn = 1.0 if mode == "dense" else rrf_weight
+        for rank, key in enumerate(arms["dense"], 1):
+            scores[key] = scores.get(key, 0.0) + w_dn / (RRF_K + rank)
+
+    ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:k]
+    results = []
+    for idx, ((rid, part_idx), score) in enumerate(ranked, 1):
+        row = bm25_conn.execute(
+            f"SELECT doc_id, section_idx, text FROM {table} WHERE record_id=%s AND part_idx=%s",
+            (rid, part_idx),
+        ).fetchone()
+        if row is None:
+            continue
+        text, truncated, chars_total = _cut(row[2], max_chars)
+        results.append({
+            "rank": idx, "score": round(score, 6), "record_id": rid, "part_idx": part_idx,
+            "doc_id": row[0], "url": arxiv_url(row[0]), "section_idx": row[1],
+            "matched_by": [a for a, lst in arms.items() if (rid, part_idx) in lst],
+            "text": text, "truncated": truncated, "chars_total": chars_total,
+        })
+    return {"query": query, "mode": mode, "results": results, "warnings": warnings}
 
 
 def get_section(conn, label: str, doc_id: str, section_idx: int, max_chars: int | None = DEFAULT_MAX_CHARS) -> dict | None:
@@ -572,6 +673,7 @@ class AgentRequest(BaseModel):
     timeout_seconds: float = Field(default=180.0, ge=5.0, le=480.0, description="Shared wall-time budget for history resolution and graph-agent model calls.")
     graph_backend: Literal["sql", "age"] = Field(default="sql", description="Section-neighbor traversal backend; AGE never falls back to SQL.")
     include_community_map: bool = Field(default=False, description="Generate a request-specific UMAP image for final synthesis and Open WebUI.")
+    certified_terms: bool = Field(default=False, description="Add human-certified term definitions from the auto-ontology store to the final prompt (needs AUTO_ONTOLOGY_DSN on this host; an unreadable store returns 503).")
     answer_kind: Literal["retrieval", "auto", "lexical_term", "semantic", "summary"] = Field(
         default="retrieval", description="Answer path; retrieval remains the compatibility default.")
 
@@ -741,11 +843,22 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
         if time.monotonic() >= deadline:
             raise TimeoutError("request deadline exhausted")
 
+    def has_new_arxiv_store(bm25_conn) -> bool:
+        row = bm25_conn.execute(
+            "SELECT to_regclass('public.arxiv_sections') IS NOT NULL AND to_regclass('public.lex_build') IS NULL"
+        ).fetchone()
+        return bool(row and row[0])
+
     def warm_retrieval() -> None:
         LOG.info("Startup warmup: validating live %s build", label)
         conn = connect()
         bm25_conn = connect_bm25()
         try:
+            if has_new_arxiv_store(bm25_conn):
+                _load_arxiv_sections_vocab(bm25_conn)
+                state["build"] = 1163
+                LOG.info("Startup warmup complete for public.arxiv_sections (192d nomic + sparsevec)")
+                return
             ss.ensure_generation_schema(bm25_conn, label)
             import section_store as store
             store.ensure_schema(conn)
@@ -794,6 +907,16 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
         conn = connect()
         bm25_conn = connect_bm25()
         try:
+            if has_new_arxiv_store(bm25_conn):
+                res = search_arxiv_sections(bm25_conn, query, k=k, mode=mode, max_chars=max_chars)
+                hits = [{
+                    "rank": h["rank"], "score": h["score"], "doc_id": h["doc_id"], "version": 1,
+                    "url": h["url"], "section_idx": h["section_idx"], "section_title": "",
+                    "is_reference": False, "matched_by": h["matched_by"], "matched_ords": [h["record_id"]],
+                    "text": h["text"], "truncated": h["truncated"], "chars_total": h["chars_total"],
+                    "junk_chunks_omitted": 0, "community": None,
+                } for h in res["results"]]
+                return {"query": query, "mode": mode, "build": 1163, "results": hits, "warnings": res["warnings"]}
             graph_build, chunk_build = resolve_release(conn, bm25_conn)
             return search_section_graph(conn, bm25_conn, query, k, mode, include_references, max_chars,
                                         label, graph_build, chunk_build)
@@ -873,6 +996,21 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             return result_data
         finally:
             conn.close()
+
+    @app.get("/sections/search", operation_id="search_arxiv_sections",
+             summary="Search public.arxiv_sections or public.arxiv_methods (192d nomic + sparsevec(26340) + 0.5 RRF)")
+    def search_sections_ep(
+        q: str = Query(..., min_length=1, description="Question or topic to search for"),
+        k: int = Query(DEFAULT_K, ge=1, le=50, description="Maximum pseudo-sections to return"),
+        mode: Literal["hybrid", "sparse", "dense"] = Query("hybrid"),
+        collection: Literal["sections", "methods"] = Query("sections"),
+        max_chars: int = Query(DEFAULT_MAX_CHARS, ge=0, le=DEFAULT_MAX_CHARS),
+    ):
+        bm25_conn = connect_bm25()
+        try:
+            return search_arxiv_sections(bm25_conn, q, k=k, mode=mode, max_chars=max_chars or None, collection=collection)
+        finally:
+            bm25_conn.close()
 
     @app.post("/aggregate", status_code=202, operation_id="submit_global_aggregate",
               summary="Submit a resumable corpus-wide semantic tally")
@@ -1002,13 +1140,37 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             ), response)
             return {"aggregate_job": receipt, "answer_kind": "aggregate_job", "question": request.question}
 
-        if request.include_community_map and not COMMUNITY_MAP_PATH.is_file():
-            raise HTTPException(status_code=503, detail="community map image is unavailable")
-
         deadline = time.monotonic() + request.timeout_seconds
         conn = connect()
         bm25_conn = connect_bm25()
         try:
+            if has_new_arxiv_store(bm25_conn):
+                res = search_arxiv_sections(bm25_conn, request.question, k=request.k, mode="hybrid", max_chars=request.max_chars)
+                sections = {}
+                evidence = []
+                for h in res["results"]:
+                    key = f"{h['doc_id']}#{h['section_idx']}"
+                    sections[key] = {
+                        "doc_id": h["doc_id"], "url": h["url"], "section_idx": h["section_idx"],
+                        "section_title": "", "text": h["text"],
+                    }
+                    evidence.append({
+                        "key": key, "doc_id": h["doc_id"], "url": h["url"], "section_idx": h["section_idx"],
+                        "score": h["score"], "matched_by": h["matched_by"], "text": h["text"],
+                    })
+                citations = ", ".join(f"[{e['key']}]" for e in evidence)
+                final = f"Retrieved {len(evidence)} section(s) from public.arxiv_sections ({citations})." if evidence else "No matching sections found."
+                return {
+                    "answer_kind": "retrieval",
+                    "final": final,
+                    "build": 1163,
+                    "graph_backend": request.graph_backend,
+                    "sections": sections,
+                    "evidence": evidence,
+                    "warnings": res["warnings"],
+                }
+            if request.include_community_map and not COMMUNITY_MAP_PATH.is_file():
+                raise HTTPException(status_code=503, detail="community map image is unavailable")
             set_request_statement_timeout(conn, deadline)
             set_request_statement_timeout(bm25_conn, deadline)
             require_request_budget(deadline)
@@ -1056,6 +1218,7 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 community_map_image=str(COMMUNITY_MAP_PATH) if request.include_community_map else None,
                 community_map_output=map_output,
                 community_map_question=request.question,
+                certified_terms=request.certified_terms,
             )
             require_request_budget(deadline)
             if request.include_community_map:
@@ -1065,7 +1228,7 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 "question", "seeds", "subgraph", "partials", "partials_rejected",
                 "global_answer", "final", "evidence", "traversal", "section_scores",
                 "section_threshold", "question_rejected", "agent", "bm25_coverage",
-                "selected_terms", "ignored_terms", "seed_scores",
+                "selected_terms", "ignored_terms", "seed_scores", "certified_terms",
             }
             report = {key: value for key, value in result.items() if key in included}
             report["original_question"] = request.question
