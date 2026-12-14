@@ -141,6 +141,7 @@ import warnings
 from datetime import datetime, timezone
 
 import graph_tools as gt
+import grounding
 import pg_store
 from label_communities import _host   # one definition of the Ollama connect address
 
@@ -304,6 +305,15 @@ def _split_paragraphs(body: str, n_chars: int) -> list[str]:
         if len(finer) > len(blocks):
             return finer
     return blocks
+
+
+def excerpt_spans(
+    body: str, query: str, n_chars: int = MAX_CHUNK_CHARS, source_id: str | int = ""
+) -> list[grounding.SourceSpan]:
+    """T3: verbatim sentence spans from `body` with exact character offsets."""
+    return grounding.select_relevant_spans(
+        query, body, source_id=source_id, max_chars=n_chars
+    )
 
 
 def excerpt(body: str, query: str, n_chars: int = MAX_CHUNK_CHARS, embed=None) -> str:
@@ -1184,10 +1194,95 @@ def render_walk_image(conn, run, bundle, pw: dict, dpi: int = 110) -> bytes:
     return buf.getvalue()
 
 
+def verify_reason_claims(out: dict, body_by_ord: dict[int, str], *, verifier) -> dict:
+    """T2: independently verify `premises` and `answer` against raw chunk bodies.
+
+    Decouples factual entailment from the single-shot LLM's self-judging
+    (`ONE_SHOT_SYSTEM + JUDGE_ADDON`) without breaking `I13` transport shape.
+    Fails closed: unsupported/contradicted/errored premises and uncited or
+    unentailed answer sentences are downgraded or stripped.
+    """
+    if verifier is None or not out.get("ok"):
+        return out
+
+    # 1. Verify each supported premise against its cited raw chunk bodies.
+    for pr in out.get("premises") or []:
+        if pr.get("verdict") != "supports":
+            continue
+        raw_texts = [body_by_ord[o] for o in (pr.get("ids") or []) if body_by_ord.get(o)]
+        if not raw_texts:
+            pr["verdict"] = "insufficient"
+            pr["why"] = "missing raw source text"
+            continue
+        vd = grounding.verify_claim(raw_texts, pr.get("text", ""), verifier=verifier)
+        if vd.label != "entails":
+            pr["verdict"] = "contradicts" if vd.label == "contradicts" else "insufficient"
+            pr["why"] = (
+                f"verifier error: {vd.error}"
+                if vd.label == "error"
+                else f"NLI {vd.label} (ent={vd.entailment:.2f}, con={vd.contradiction:.2f})"
+            )[:200]
+
+    sup_ids = sorted(
+        {o for pr in (out.get("premises") or []) if pr.get("verdict") == "supports" for o in pr.get("ids") or []}
+    )
+    out["supported_ids"] = sup_ids
+
+    # 2. Verify each answer sentence has >=1 valid #id citation AND is entailed by raw bodies.
+    ans = (out.get("answer") or "").strip()
+    report = {
+        "kept_claims": 0,
+        "dropped_uncited": 0,
+        "dropped_foreign": 0,
+        "dropped_unentailed": 0,
+        "verifier_errors": 0,
+    }
+    if not ans or not sup_ids:
+        out["answer"] = ""
+        out["cited"] = []
+        out["self_contradicting"] = []
+        out["grounding_report"] = report
+        return out
+
+    kept_sents = []
+    for sent in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9*#])", ans):
+        s = sent.strip()
+        if not s:
+            continue
+        cites = citations(s)
+        if not cites:
+            report["dropped_uncited"] += 1
+            continue
+        if any(o not in sup_ids for o in cites):
+            report["dropped_foreign"] += 1
+            continue
+        raw_texts = [body_by_ord[o] for o in cites if body_by_ord.get(o)]
+        if not raw_texts:
+            report["dropped_unentailed"] += 1
+            continue
+        vd = grounding.verify_claim(raw_texts, _CITE.sub("", s).strip() or s, verifier=verifier)
+        if vd.label == "error":
+            report["verifier_errors"] += 1
+            continue
+        if vd.label != "entails":
+            report["dropped_unentailed"] += 1
+            continue
+        report["kept_claims"] += 1
+        kept_sents.append(s)
+
+    new_ans = " ".join(kept_sents)
+    new_cited = citations(new_ans)
+    out["answer"] = new_ans
+    out["cited"] = [o for o in new_cited if o in sup_ids]
+    out["self_contradicting"] = [o for o in new_cited if o not in sup_ids]
+    out["grounding_report"] = report
+    return out
+
+
 def reason(conn, run, bundle, terms: dict, concept: dict, embed=None,
            timeout: float = 90.0, one_shot: bool = True, judge: bool = False,
            structure: str = "image", pw: dict | None = None,
-           digest: str | None = None) -> dict:
+           digest: str | None = None, *, verifier=None) -> dict:
     """Hypothesis -> premises -> evaluate -> answer, over community briefs.
     Never raises on transport or parse failure; every stage is kept (I11).
 
@@ -1264,8 +1359,15 @@ def reason(conn, run, bundle, terms: dict, concept: dict, embed=None,
         valid = valid | set(judge_shown)   # I13: every shown chunk is citable
         one_shot = True
     if one_shot:
-        return _reason_one_shot(out, bundle, text, valid, ex_of, timeout,
-                                images=images, judge_shown=judge_shown)
+        res = _reason_one_shot(out, bundle, text, valid, ex_of, timeout,
+                               images=images, judge_shown=judge_shown)
+        if verifier is not None and res.get("ok"):
+            body_by_ord = {
+                o: (gt.node(conn, run, o) or {}).get("body", "")
+                for o in valid
+            }
+            verify_reason_claims(res, body_by_ord, verifier=verifier)
+        return res
 
     def stage(name, system, user):
         t, backend = _call(system, user, timeout)

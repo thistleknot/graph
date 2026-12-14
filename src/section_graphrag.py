@@ -103,6 +103,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import section_store as st
 import age_graph
+import grounding
 import section_sparse as sparse
 import sparsevec_store as sparsevec
 
@@ -333,13 +334,20 @@ def reduce_prompt(question: str, partials: list[tuple[int, str]]) -> str:
     return REDUCE_PROMPT.format(question=question, partials="\n\n".join("[c%d] %s" % (c, t.strip()) for c, t in partials))
 
 
-def sections_block(items: list[dict], section_chars: int) -> str:
+def sections_block(items: list[dict], section_chars: int, query: str = "") -> str:
     """G5. Guarantee: the subgraph view as text, one block per section headed by its key; a cut section ends with a visible marker naming how much was left out."""
     blocks = []
     for it in items:
         t = it["text"]
         if len(t) > section_chars:
-            t = t[:section_chars] + "\n[... cut: %d of %d characters shown]" % (section_chars, len(t))
+            if query:
+                spans = grounding.select_relevant_spans(
+                    query, t, source_id=it["key"], max_chars=section_chars
+                )
+                shown = grounding.render_spans_text(spans) or t[:section_chars]
+            else:
+                shown = t[:section_chars]
+            t = shown + "\n[... cut: %d of %d characters shown]" % (len(shown), len(t))
         blocks.append("[%s] (%s)\n%s" % (it["key"], it["role"], t))
     return "\n\n".join(blocks)
 
@@ -459,26 +467,30 @@ def answer_prompt(question: str, global_answer: str, items: list[dict], section_
     return ANSWER_PROMPT.format(question=question, definitions="\n\n" + definitions if definitions else "",
                                 global_answer=strip_cluster_tags(global_answer).strip() or "(no community summary bore on the question)",
                                 paper_inventory="\n".join(f"- {paper}" for paper in inventory),
-                                sections=sections_block(items, section_chars))
+                                sections=sections_block(items, section_chars, query=question))
 
 
-def keep_grounded_sentences(text: str, items: list[dict]) -> str:
-    """Drop sentences whose bracketed citations are not exact keys in the evidence set."""
-    valid = {item["key"] for item in items}
-    paragraphs = []
-    for paragraph in (text or "").splitlines():
-        kept = []
-        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9*])", paragraph.strip()):
-            if not sentence:
-                continue
-            refs = re.findall(r"\[([^\[\]]+)\]", sentence)
-            cited = [key.strip() for ref in refs for key in ref.split(",")]
-            if cited and any(key not in valid for key in cited):
-                continue
-            kept.append(sentence)
-        if kept:
-            paragraphs.append(" ".join(kept))
-    return "\n".join(paragraphs)
+def keep_grounded_sentences(
+    text: str,
+    items: list[dict],
+    *,
+    verifier=None,
+    require_citations: bool = True,
+    abstention_text: str = "",
+    report_out: dict | None = None,
+) -> str:
+    """Drop uncited claims, foreign citations, and (when verifier is given) unentailed claims."""
+    evidence_by_id = {item["key"]: item.get("text", "") for item in items}
+    filtered, report = grounding.filter_grounded_answer(
+        text,
+        evidence_by_id,
+        verifier=verifier,
+        require_citations=require_citations,
+        abstention_text=abstention_text,
+    )
+    if report_out is not None:
+        report_out.update(report)
+    return filtered
 
 
 def parse_action(reply: str) -> tuple[str | None, str, str]:
@@ -1113,7 +1125,19 @@ def global_view(sg: SectionGraph, got: dict, model: str, *, deadline: float | No
     pool = got["ranked"][:CE_POOL]
     rows = st.sections(sg.conn, sg.build, pool)
     lab = st.community_of(sg.conn, sg.build, pool)
-    marks = cross_scores(got["question"], [" ".join(rows[o]["text"].split())[:CE_CHARS] for o in pool])
+    marks = cross_scores(
+        got["question"],
+        [
+            " ".join(
+                grounding.render_spans_text(
+                    grounding.select_relevant_spans(
+                        got["question"], rows[o]["text"], source_id=o, max_chars=CE_CHARS
+                    )
+                ).split()
+            )
+            for o in pool
+        ],
+    )
     scores = [{"ord": o, "key": "%s#%s" % (rows[o]["doc_id"], rows[o]["section_idx"]), "community": lab.get(o), "score": s} for o, s in zip(pool, marks)]
     threshold = CE_TAU
     selected = passing_communities(scores, threshold, set(got["candidates"]))
@@ -1122,7 +1146,23 @@ def global_view(sg: SectionGraph, got: dict, model: str, *, deadline: float | No
     best = {c: [s for s in sorted(scores, key=lambda s: -s["score"]) if s["community"] == c and s["score"] >= threshold][:PARTIAL_SECTIONS] for c in selected}
     for page in st.summary_batches(sg.conn, sg.build, selected, 32):
         for c, rec in page.items():
-            shown = "\n\n".join("[%s] %s" % (s["key"], " ".join(rows[s["ord"]]["text"].split())[:PARTIAL_CHARS]) for s in best[c])
+            shown = "\n\n".join(
+                "[%s] %s"
+                % (
+                    s["key"],
+                    " ".join(
+                        grounding.render_spans_text(
+                            grounding.select_relevant_spans(
+                                got["question"],
+                                rows[s["ord"]]["text"],
+                                source_id=s["key"],
+                                max_chars=PARTIAL_CHARS,
+                            )
+                        ).split()
+                    ),
+                )
+                for s in best[c]
+            )
             reply = scz.chat(model, PARTIAL_PROMPT.format(question=got["question"], cid=c, size=rec["size"],
                                                           title=rec["title"], summary=rec["summary"], sections=shown), deadline=deadline)["content"]
             relevant, text = parse_map(reply)
@@ -1148,7 +1188,7 @@ def rejection_reason(scores: list[dict], threshold: float) -> str:
     return "Question rejected: no section passed the cross-encoder relevance check%s." % top
 
 
-def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, certified_terms: bool = False) -> dict:
+def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, certified_terms: bool = False, *, verifier=None) -> dict:
     """Answer directly from the loaded graph and retained evidence.
 
     Args:
@@ -1178,8 +1218,15 @@ def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None
     if glob["question_rejected"]:
         return {**got, **glob, "final": glob["question_rejected"], "evidence": [], **extra}
     items = sg.items(got)
-    final = keep_grounded_sentences(scz.chat(model, answer_prompt(question, glob["global_answer"], items, definitions=definitions), max_tokens=ANSWER_TOKENS)["content"], items)
-    return {**got, **glob, "final": final, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items], **extra}
+    grounding_report: dict = {}
+    final = keep_grounded_sentences(
+        scz.chat(model, answer_prompt(question, glob["global_answer"], items, definitions=definitions), max_tokens=ANSWER_TOKENS)["content"],
+        items,
+        verifier=verifier,
+        abstention_text=grounding.DEFAULT_ABSTENTION if verifier is not None else "",
+        report_out=grounding_report,
+    )
+    return {**got, **glob, "final": final, "grounding_report": grounding_report, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items], **extra}
 
 
 def traversal_summary(run: dict, entities: list[tuple[str, int]], by_community: list[dict] | None = None, walks: dict[int, dict] | None = None, hops: int = HOPS,
@@ -1280,7 +1327,7 @@ def render_query_community_map(sg: SectionGraph, result: dict, base_path: str, o
 def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, agent_model: str | None = None,
                  catalogue_mode: str = "sample", hops: int = HOPS, queries: int = AGENT_QUERIES, per_query: int = PER_QUERY, selected_terms: list[str] | None = None,
                  deadline: float | None = None, community_map_image: str | None = None,
-                 community_map_output: str | None = None, community_map_question: str | None = None, certified_terms: bool = False) -> dict:
+                 community_map_output: str | None = None, community_map_question: str | None = None, certified_terms: bool = False, *, verifier=None) -> dict:
     """Investigate the question and compare its evidence for the API's agent endpoint.
 
     Args:
@@ -1379,9 +1426,16 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
             "summary of this query's global result and graph location, not as source evidence; base factual "
             "claims and citations only on the retrieved source sections above."
         )
-    final = keep_grounded_sentences(scz.chat(
-        model, final_prompt, deadline=deadline, max_tokens=ANSWER_TOKENS,
-        image_path=image_path, retry_truncated=True,
-    )["content"], items)
+    grounding_report: dict = {}
+    final = keep_grounded_sentences(
+        scz.chat(
+            model, final_prompt, deadline=deadline, max_tokens=ANSWER_TOKENS,
+            image_path=image_path, retry_truncated=True,
+        )["content"],
+        items,
+        verifier=verifier,
+        abstention_text=grounding.DEFAULT_ABSTENTION if verifier is not None else "",
+        report_out=grounding_report,
+    )
     LOG.info("Graph stage=complete elapsed=%.2fs evidence=%d", time.monotonic() - started, len(items))
-    return {**got, **glob, "final": final, "agent": run, "traversal": traversal, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items], **extra}
+    return {**got, **glob, "final": final, "grounding_report": grounding_report, "agent": run, "traversal": traversal, "evidence": [{"key": i["key"], "ord": i["ord"], "role": i["role"]} for i in items], **extra}

@@ -1160,14 +1160,23 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                     })
                 citations = ", ".join(f"[{e['key']}]" for e in evidence)
                 final = f"Retrieved {len(evidence)} section(s) from public.arxiv_sections ({citations})." if evidence else "No matching sections found."
+                warnings = list(res["warnings"])
+                warnings.append(
+                    "retrieval_only_new_arxiv_store: bypassed SectionGraph, global_view, cross_scores, and keep_grounded_sentences (public.lex_build absent)."
+                )
+                if request.certified_terms:
+                    warnings.append("certified_terms ignored on retrieval_only_new_arxiv_store route.")
+                if request.include_community_map:
+                    warnings.append("include_community_map ignored on retrieval_only_new_arxiv_store route.")
                 return {
                     "answer_kind": "retrieval",
+                    "route_mode": "retrieval_only_new_arxiv_store",
                     "final": final,
                     "build": 1163,
                     "graph_backend": request.graph_backend,
                     "sections": sections,
                     "evidence": evidence,
-                    "warnings": res["warnings"],
+                    "warnings": warnings,
                 }
             if request.include_community_map and not COMMUNITY_MAP_PATH.is_file():
                 raise HTTPException(status_code=503, detail="community map image is unavailable")
