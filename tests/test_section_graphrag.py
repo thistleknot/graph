@@ -1,4 +1,4 @@
-"""Pins src/section_graphrag.py guards G1-G5 and G22 on hand-built neighbours and prompts. No model, no network, no database (the SQL side is pinned in test_section_store.py).
+"""Pins src/section_graphrag.py guards G1-G5, G22 and G27 on hand-built neighbours and prompts. No model, no network, no database (the SQL side is pinned in test_section_store.py).
 
 Run:  pytest tests/test_section_graphrag.py -v
 """
@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -145,6 +146,38 @@ def test_final_synthesis_preserves_comparison_contract_and_has_its_own_completio
         assert "Canonical source inventory" in prompt and "- fixture" in prompt
         assert "Additional retrieved approaches" in prompt
     assert scz.MAX_TOKENS == 1024
+
+
+def test_explorer_and_retrieve_with_use_graph_hops_false_skip_neighbours(monkeypatch):
+    calls = {"neighbours": 0}
+    monkeypatch.setattr(g.st, "community_of", lambda *a: {})
+    monkeypatch.setattr(g.st, "community_catalogue", lambda *a: [])
+
+    class _FakeSG:
+        conn = None
+        build = 1
+        col = "emb"
+        exclude_genre = False
+        genre = set()
+
+        def ranked(self, _q, _terms=None):
+            return {"q": None, "qd": None, "arms": {}, "ranked": [10, 20, 30, 40, 50], "selected_terms": [], "ignored_terms": [], "bm25_coverage": 1.0, "rank_details": []}
+
+        def neighbours(self, _seeds, _per_seed):
+            calls["neighbours"] += 1
+            return {}
+
+    sg = _FakeSG()
+    got = g.SectionGraph.retrieve(sg, "q?", k=2, use_graph_hops=False)
+    assert got["subgraph"] == []
+    assert calls["neighbours"] == 0
+
+    ex = g.Explorer(sg, {"question": "q?"}, per_query=3, use_graph_hops=False)
+    chosen, hop, stats, _ = ex.pick("q?", masked={20})
+    assert chosen == [10, 30, 40]
+    assert hop == {10: 0, 30: 0, 40: 0}
+    assert stats["held"] == 3
+    assert calls["neighbours"] == 0
 
 
 def test_answer_discards_sentences_with_non_evidence_citations():
@@ -485,3 +518,111 @@ def test_a_communitys_partial_is_shown_its_best_passing_sections_and_not_only_it
     assert "section 12" not in partial and "section 14" not in partial     # the 3 best passing sections (scores 3.0, 2.0, 1.0); 12 failed the cut and 14 (0.5) ranks fourth
     assert out["partials"] == [(5, "the sections say it")] and out["partials_rejected"] == [] and out["question_rejected"] == ""
     assert deadlines == [12345.0, 12345.0]
+
+
+# ---- G27: certified term definitions (spec .spec/specs/certified-term-definitions) --------------------
+
+def _certified():
+    return [{"id": "t-agent", "name": "Agent", "description": "A system that senses and acts.", "synonyms": ["autonomous agent"]},
+            {"id": "t-memory", "name": "Memory", "description": "State kept between steps.", "synonyms": None},
+            {"id": "t-agent-memory", "name": "Agent memory", "description": "State an agent keeps across sessions.", "synonyms": []}]
+
+
+def test_certified_terms_match_whole_words_and_phrases_ignoring_case_G27():
+    """R1. A name or synonym matches as a whole word or phrase, with an optional plural; never inside a longer word."""
+    terms = _certified()
+    assert [t["id"] for t in g.match_certified_terms("How does an AGENT plan?", terms)] == ["t-agent"]
+    assert [t["id"] for t in g.match_certified_terms("How do agents plan?", terms)] == ["t-agent"]          # plural
+    assert [t["id"] for t in g.match_certified_terms("compare autonomous agent planners", terms)] == ["t-agent"]   # synonym
+    assert g.match_certified_terms("Which reagent worked best?", terms) == []                              # 'agent' inside 'reagent'
+    assert g.match_certified_terms("Is it agentic?", terms) == []                                          # 'agent' starting 'agentic'
+    assert g.match_certified_terms("How are tokens drafted?", terms) == []
+
+
+def test_certified_terms_come_longest_match_first_then_by_name_and_are_capped_G27():
+    """R3. The same question always yields the same block, whatever order the store returns."""
+    q = "agent memory, agent and memory"
+    assert [t["id"] for t in g.match_certified_terms(q, _certified())] == ["t-agent-memory", "t-memory", "t-agent"]
+    assert g.match_certified_terms(q, _certified()) == g.match_certified_terms(q, list(reversed(_certified())))
+    tie = [{"id": "b", "name": "Bravo", "description": "d", "synonyms": None}, {"id": "a", "name": "Alpha", "description": "d", "synonyms": None}]
+    assert [t["id"] for t in g.match_certified_terms("alpha and bravo", tie)] == ["a", "b"]
+    many = [{"id": "t%d" % i, "name": "term%d" % i, "description": "d", "synonyms": None} for i in range(8)]
+    got = g.match_certified_terms(" ".join(t["name"] for t in many), many)
+    assert g.MAX_DEFINITIONS == 5 and [t["id"] for t in got] == ["t0", "t1", "t2", "t3", "t4"]
+
+
+def test_definitions_block_labels_human_certification_and_is_empty_without_terms_G27():
+    assert g.definitions_block([]) == ""
+    block = g.definitions_block(_certified()[:2])
+    assert "human-certified" in block
+    assert "- Agent: A system that senses and acts." in block and "- Memory: State kept between steps." in block
+
+
+def test_answer_prompt_is_unchanged_without_definitions_and_carries_them_after_the_question_G27():
+    """R2. Nothing else in the prompt moves when definitions are added."""
+    items = [{"key": "k#1", "community": 1, "role": "retrieved", "text": "body"}]
+    plain = g.answer_prompt("q", "global", items)
+    assert plain == g.answer_prompt("q", "global", items, definitions="")
+    assert "Question: q\n\nGLOBAL view:" in plain and "human-certified" not in plain
+    block = g.definitions_block(_certified()[:1])
+    with_defs = g.answer_prompt("q", "global", items, definitions=block)
+    assert "Question: q\n\n" + block + "\n\nGLOBAL view:" in with_defs
+    assert with_defs.replace("\n\n" + block, "", 1) == plain
+
+
+def test_certified_definitions_read_the_store_match_and_report_the_rows_G27(monkeypatch):
+    """R1, R7. The block and the traceable rows come from one read of the store named by the environment."""
+    seen = []
+    monkeypatch.setenv("AUTO_ONTOLOGY_DSN", "postgresql://ro@h/auto_ontology")
+    monkeypatch.setattr(g, "fetch_certified_terms", lambda dsn: seen.append(dsn) or _certified())
+    block, matched = g.certified_definitions("What does agent memory mean?")
+    assert seen == ["postgresql://ro@h/auto_ontology"]
+    assert "- Agent memory: State an agent keeps across sessions." in block
+    assert matched == [{"id": "t-agent-memory", "name": "Agent memory"}, {"id": "t-memory", "name": "Memory"}, {"id": "t-agent", "name": "Agent"}]
+    assert g.certified_definitions("How are tokens drafted?") == ("", [])
+
+
+def test_certified_definitions_fail_loudly_when_the_store_cannot_be_read_G27(monkeypatch):
+    """R5. An enabled stage never skips quietly: no connection string and a refused connection both raise one error naming the store."""
+    monkeypatch.delenv("AUTO_ONTOLOGY_DSN", raising=False)
+    with pytest.raises(RuntimeError, match="certified term store unavailable: AUTO_ONTOLOGY_DSN is not set"):
+        g.certified_definitions("agent?")
+    monkeypatch.setenv("AUTO_ONTOLOGY_DSN", "postgresql://ro@127.0.0.1:1/auto_ontology")
+
+    def refuse(*args, **kwargs):
+        raise g.psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(g.psycopg, "connect", refuse)
+    with pytest.raises(RuntimeError, match="certified term store unavailable: connection refused") as caught:
+        g.certified_definitions("agent?")
+    assert isinstance(caught.value.__cause__, g.psycopg.OperationalError)      # the driver's error stays attached as the cause
+
+
+def test_answer_reads_the_store_only_when_asked_and_reports_the_rows_G27(monkeypatch):
+    """R1, R2, R7, R10. Off: no read, no result key, no block. On: the block reaches the final prompt and the rows are returned."""
+    import types
+    import summarize_clusters as scz
+    prompts = []
+    monkeypatch.setattr(scz, "chat", lambda model, prompt, **kwargs: prompts.append(prompt) or {"content": "ok [fixture#2]."})
+    monkeypatch.setattr(g, "global_view", lambda *args: {"global_answer": "", "question_rejected": ""})
+    items = [{"key": "fixture#2", "ord": 2, "role": "retrieved", "text": "body"}]
+    sg = types.SimpleNamespace(retrieve=lambda *args: {}, items=lambda got: items)
+    monkeypatch.delenv("AUTO_ONTOLOGY_DSN", raising=False)
+    monkeypatch.setattr(g, "fetch_certified_terms", lambda dsn: pytest.fail("the store was read with the stage off"))
+    off = g.answer(sg, "How do agents use memory?", model="m")
+    assert "certified_terms" not in off and "human-certified" not in prompts[-1]
+    monkeypatch.setenv("AUTO_ONTOLOGY_DSN", "postgresql://ro@h/auto_ontology")
+    monkeypatch.setattr(g, "fetch_certified_terms", lambda dsn: _certified())
+    on = g.answer(sg, "How do agents use memory?", model="m", certified_terms=True)
+    assert on["certified_terms"] == [{"id": "t-memory", "name": "Memory"}, {"id": "t-agent", "name": "Agent"}]      # longest matched name first
+    assert "- Agent: A system that senses and acts." in prompts[-1] and "- Memory: State kept between steps." in prompts[-1]
+    assert on["final"] == off["final"]
+
+
+def test_agent_answer_takes_the_same_flag_off_by_default_and_passes_the_block_G27():
+    """R10. agent_answer shares one read-and-block step with answer; its signature and its final prompt call are pinned."""
+    import inspect
+    assert inspect.signature(g.agent_answer).parameters["certified_terms"].default is False
+    assert inspect.signature(g.answer).parameters["certified_terms"].default is False
+    src = inspect.getsource(g.agent_answer)
+    assert "certified_definitions(question)" in src and "definitions=" in src

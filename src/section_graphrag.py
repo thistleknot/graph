@@ -673,10 +673,11 @@ def run_agent(question: str, global_answer: str, initial: list[dict], tools, ask
 class Explorer:
     """G8, G13. The agent's database actions over one retrieval `got` of a SectionGraph: it turns section ords into node dicts, remembers which key is which ord, and runs each query's masked walk."""
 
-    def __init__(self, sg: "SectionGraph", got: dict, hops: int = HOPS, per_query: int = PER_QUERY, mode: str = "topup", selected_terms: list[str] | None = None):
+    def __init__(self, sg: "SectionGraph", got: dict, hops: int = HOPS, per_query: int = PER_QUERY, mode: str = "topup", selected_terms: list[str] | None = None, *, use_graph_hops: bool = True):
         self.sg, self.got, self.ord, self.queries, self.hops, self.per_query, self.mode, self.stats = sg, got, {}, 1, hops, per_query, mode, {}
         self.selected_terms = selected_terms or []
         self.last_query_text = got["question"]
+        self.use_graph_hops = use_graph_hops
 
     def tag(self, nodes: list[dict], query: int, text: str) -> list[dict]:
         """G11. Guarantee: `nodes` each tagged with the query number and words that led to it."""
@@ -706,6 +707,11 @@ class Explorer:
         more as were shown, hopped out along vector edges (`top_up`); `masked` in the stats is that count, k."""
         conn, build = self.sg.conn, self.sg.build
         arms = self.sg.ranked(words, self.selected_terms)
+        if not self.use_graph_hops:
+            unmasked = [o for o in arms["ranked"] if o not in masked]
+            chosen = unmasked[:self.per_query]
+            hop = {o: 0 for o in chosen}
+            return chosen, hop, {"held": len(chosen), "pool": len(unmasked), "masked": len(masked)}, arms
         room = HOP_NEIGHBOURS + len(masked)
         if (mode or self.mode) == "topup":
             chosen, hop, stats, _ = self.pick(words, set(), "mask")
@@ -1037,12 +1043,12 @@ class SectionGraph:
         assert all(ord_ in self.chunk_section_ord.values() for ord_ in section_orders)
         return section_orders, detail
 
-    def retrieve(self, question: str, k: int = 3, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, selected_terms: list[str] | None = None) -> dict:
+    def retrieve(self, question: str, k: int = 3, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, selected_terms: list[str] | None = None, *, use_graph_hops: bool = True) -> dict:
         """G15. Return the candidates for global scoring: every multi-section community with a draft summary, largest first. `m` remains accepted for call compatibility but no longer caps this global lens."""
         r = self.ranked(question, selected_terms)
         q, qd, arms = r["q"], r["qd"], r["arms"]
         seeds = r["ranked"][:k]
-        sub = expand(seeds, self.neighbours(seeds, per_seed))
+        sub = expand(seeds, self.neighbours(seeds, per_seed)) if use_graph_hops else []
         lab_of = st.community_of(self.conn, self.build, seeds + [s["ord"] for s in sub])
         candidates = [c for c, _, _ in st.community_catalogue(self.conn, self.build)]
         if self.exclude_genre:
@@ -1188,7 +1194,7 @@ def rejection_reason(scores: list[dict], threshold: float) -> str:
     return "Question rejected: no section passed the cross-encoder relevance check%s." % top
 
 
-def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, certified_terms: bool = False, *, verifier=None) -> dict:
+def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, certified_terms: bool = False, *, verifier=None, use_graph_hops: bool = True) -> dict:
     """Answer directly from the loaded graph and retained evidence.
 
     Args:
@@ -1213,7 +1219,7 @@ def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None
     model = model or scz.MODEL
     definitions, matched = certified_definitions(question) if certified_terms else ("", [])     # G27: read first so a broken store fails before any retrieval
     extra = {"certified_terms": matched} if certified_terms else {}
-    got = sg.retrieve(question, k, per_seed, m)
+    got = sg.retrieve(question, k, per_seed, m) if use_graph_hops else sg.retrieve(question, k, per_seed, m, use_graph_hops=False)
     glob = global_view(sg, got, model)
     if glob["question_rejected"]:
         return {**got, **glob, "final": glob["question_rejected"], "evidence": [], **extra}
@@ -1327,7 +1333,7 @@ def render_query_community_map(sg: SectionGraph, result: dict, base_path: str, o
 def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, agent_model: str | None = None,
                  catalogue_mode: str = "sample", hops: int = HOPS, queries: int = AGENT_QUERIES, per_query: int = PER_QUERY, selected_terms: list[str] | None = None,
                  deadline: float | None = None, community_map_image: str | None = None,
-                 community_map_output: str | None = None, community_map_question: str | None = None, certified_terms: bool = False, *, verifier=None) -> dict:
+                 community_map_output: str | None = None, community_map_question: str | None = None, certified_terms: bool = False, *, verifier=None, use_graph_hops: bool = True) -> dict:
     """Investigate the question and compare its evidence for the API's agent endpoint.
 
     Args:
@@ -1370,7 +1376,7 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
     definitions, matched = certified_definitions(question) if certified_terms else ("", [])     # G27: read first so a broken store fails before any retrieval
     extra = {"certified_terms": matched} if certified_terms else {}
     started = time.monotonic()
-    got = sg.retrieve(question, k, per_seed, m, selected_terms)
+    got = sg.retrieve(question, k, per_seed, m, selected_terms) if use_graph_hops else sg.retrieve(question, k, per_seed, m, selected_terms, use_graph_hops=False)
     LOG.info("Graph stage=retrieval elapsed=%.2fs seeds=%d", time.monotonic() - started, len(got["seeds"]))
     glob = global_view(sg, got, model, deadline=deadline)
     LOG.info("Graph stage=global elapsed=%.2fs passing=%d", time.monotonic() - started,
@@ -1386,7 +1392,7 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
                                             "nodes": [], "map_context_only": True},
                                        community_map_image, community_map_output)
         return rejected
-    ex = Explorer(sg, got, hops, per_query, selected_terms=got["selected_terms"])
+    ex = Explorer(sg, got, hops, per_query, selected_terms=got["selected_terms"], use_graph_hops=use_graph_hops)
     run = run_agent(question, glob["global_answer"], ex.initial(), ex, lambda p: scz.chat(agent_model, p, deadline=deadline)["content"], queries,
                     catalogue=None if catalogue_mode == "none" else st.community_catalogue(sg.conn, sg.build), seed=zlib.crc32(question.encode()), mode=catalogue_mode,
                     facts=st.community_entity_lines(sg.conn, sg.build), hops=hops, per_query=per_query)

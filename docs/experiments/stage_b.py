@@ -12,25 +12,29 @@ import hashlib, json, math, os, sys, time, zlib
 for n in ("torchvision", "torchaudio"):                       # this environment's torchvision/torchaudio do not match its torch; transformers only needs torch
     sys.modules[n] = None
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "src"))
-os.chdir(os.path.join(HERE, ".."))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+os.chdir(ROOT)
 import numpy as np
 import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
+import config
 import ingest_arxiv_sparsevec as ing
 import section_corpus as sc, section_graphrag as g, section_store as st, sparsevec_store as ss
 import summarize_clusters as scz
 
 N, HOPS, KS = 60, (1, 2, 3), (0, 1, 2, 3)
 AGENT = "anthropic/claude-haiku-5.5"
-CACHE = os.path.join(HERE, "stage_b_cache.json")
-OUT = os.path.join(HERE, "stage_b_runs.json")
+TMP_DIR = os.path.join(ROOT, ".tmp")
+os.makedirs(TMP_DIR, exist_ok=True)
+CACHE = os.path.join(TMP_DIR, "stage_b_cache.json")
+OUT = os.path.join(TMP_DIR, "stage_b_runs.json")
 cache = json.load(open(CACHE, encoding="utf-8")) if os.path.exists(CACHE) else {}
 t0 = time.time()
 log = lambda m: print("[%4.0fs] %s" % (time.time() - t0, m), flush=True)
 
-tok = AutoTokenizer.from_pretrained(os.path.join(HERE, "ce_minilm"))
-ce = AutoModelForSequenceClassification.from_pretrained(os.path.join(HERE, "ce_minilm")).eval()
+tok = AutoTokenizer.from_pretrained(g.CE_DIR)
+ce = AutoModelForSequenceClassification.from_pretrained(g.CE_DIR).eval()
 ce_cache: dict = {}
 
 
@@ -60,7 +64,8 @@ def wilson(k, n, z=1.96):
 
 
 conn = ss.connect()
-sg = g.SectionGraph(conn, "xpa")
+bm25_conn = ss.connect(config.ARXIV_BM25_DSN)
+sg = g.SectionGraph(conn, "xpa", bm25_conn=bm25_conn)
 recs = sc.load()
 _, body = ing.gold(recs)
 qs = []

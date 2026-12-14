@@ -11,7 +11,9 @@ Serves both `section_graphrag.py` (T1/T3) and `interpret.py` (T2/T3) with:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import re
+import sys
 from typing import Callable, Sequence
 
 
@@ -201,6 +203,52 @@ def render_spans_text(spans: Sequence[SourceSpan]) -> str:
         else:
             parts.append(cur.text)
     return " ".join(parts)
+
+
+def chunk_child_windows(
+    raw_text: str,
+    *,
+    source_id: str | int = "",
+    max_tokens: int = 384,
+    overlap_sentences: int = 1,
+) -> list[SourceSpan]:
+    """T4: partition `raw_text` into <=`max_tokens` (approx <=4 chars/tok) child windows.
+
+    Preserves exact character offsets into `raw_text` and parent `source_id`
+    for `HAS_CHILD` dereferencing (e.g., `breadbowl-embed` 384-token doc limit).
+    """
+    if not raw_text or max_tokens <= 0:
+        return []
+    max_chars = max_tokens * 3  # conservative ~3 chars/token bound for BPE/Qwen tokenizers
+    sents = split_sentences_with_offsets(raw_text, source_id=source_id)
+    if not sents:
+        return []
+    windows: list[SourceSpan] = []
+    i = 0
+    w_idx = 0
+    while i < len(sents):
+        start_char = sents[i].start_char
+        end_char = sents[i].end_char
+        j = i + 1
+        while j < len(sents) and (sents[j].end_char - start_char) <= max_chars:
+            end_char = sents[j].end_char
+            j += 1
+        if (end_char - start_char) > max_chars:
+            end_char = start_char + max_chars
+        windows.append(
+            SourceSpan(
+                source_id=source_id,
+                text=raw_text[start_char:end_char],
+                start_char=start_char,
+                end_char=end_char,
+                sentence_idx=w_idx,
+            )
+        )
+        w_idx += 1
+        if j >= len(sents):
+            break
+        i = max(i + 1, j - overlap_sentences)
+    return windows
 
 
 def _sentence_windows(
@@ -436,3 +484,90 @@ def filter_grounded_answer(
     if report["kept_claims"] == 0:
         return abstention_text, report
     return "\n".join(out_lines), report
+
+
+def load_nli_verifier(
+    model_dir_or_id: str | None = None,
+    *,
+    local_files_only: bool = True,
+) -> Callable[[str, str], ClaimVerdict]:
+    """Return a lazy local HF NLI cross-encoder verifier that fails closed.
+
+    Resolves `model_dir_or_id` -> `NLI_MODEL_DIR` -> `~/models/nli-deberta-v3-small`
+    (or `"cross-encoder/nli-deberta-v3-small"` when `local_files_only=False`).
+    Reads `model.config.id2label` case-insensitively and returns
+    `ClaimVerdict("error", ...)` if the model is unavailable or inference raises.
+    """
+    target = (
+        model_dir_or_id
+        or os.environ.get("NLI_MODEL_DIR")
+        or os.path.expanduser("~/models/nli-deberta-v3-small")
+    )
+    if not os.path.exists(target) and not local_files_only and not model_dir_or_id:
+        target = "cross-encoder/nli-deberta-v3-small"
+
+    state: dict = {"tok": None, "model": None, "err": None, "idx": None}
+
+    def _ensure_loaded() -> None:
+        if state["model"] is not None or state["err"] is not None:
+            return
+        if local_files_only and "/" not in target and "\\" not in target:
+            pass
+        elif local_files_only and not os.path.exists(target):
+            state["err"] = f"NLI model path not found locally: {target}"
+            return
+        try:
+            for mod_name in ("torchvision", "torchaudio"):
+                if mod_name not in sys.modules:
+                    sys.modules[mod_name] = None  # type: ignore[assignment]
+            from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+            tok = AutoTokenizer.from_pretrained(target, local_files_only=local_files_only)
+            model = AutoModelForSequenceClassification.from_pretrained(
+                target, local_files_only=local_files_only
+            ).eval()
+            id2label = getattr(model.config, "id2label", {}) or {}
+            idx_map = {"entail": None, "contra": None, "neutral": None}
+            for k, v in id2label.items():
+                lv = str(v).lower()
+                ik = int(k)
+                if "entail" in lv:
+                    idx_map["entail"] = ik
+                elif "contradict" in lv:
+                    idx_map["contra"] = ik
+                elif "neutral" in lv:
+                    idx_map["neutral"] = ik
+            if idx_map["entail"] is None or idx_map["contra"] is None:
+                state["err"] = f"Unrecognized NLI id2label mapping: {id2label}"
+                return
+            state["tok"], state["model"], state["idx"] = tok, model, idx_map
+        except Exception as ex:
+            state["err"] = f"{type(ex).__name__}: {ex}"
+
+    def _score(premise: str, claim: str) -> ClaimVerdict:
+        _ensure_loaded()
+        if state["err"] is not None:
+            return ClaimVerdict("error", 0.0, 0.0, 0.0, error=state["err"])
+        try:
+            import torch
+
+            batch = state["tok"](
+                premise,
+                claim,
+                truncation="only_first",
+                max_length=512,
+                return_tensors="pt",
+            )
+            with torch.no_grad():
+                logits = state["model"](**batch).logits[0]
+                probs = torch.softmax(logits, dim=-1).tolist()
+            idx = state["idx"]
+            ent = float(probs[idx["entail"]])
+            con = float(probs[idx["contra"]])
+            neu = float(probs[idx["neutral"]]) if idx["neutral"] is not None else max(0.0, 1.0 - ent - con)
+            label = "entails" if ent > con and ent >= 0.5 else ("contradicts" if con >= ent and con >= 0.5 else "neutral")
+            return ClaimVerdict(label, ent, con, neu)
+        except Exception as ex:
+            return ClaimVerdict("error", 0.0, 0.0, 0.0, error=f"{type(ex).__name__}: {ex}")
+
+    return _score

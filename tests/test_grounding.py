@@ -111,3 +111,67 @@ def test_filter_grounded_answer_nli_verifier_and_fail_closed():
     )
     assert abstained == gr.DEFAULT_ABSTENTION
     assert err_report["verifier_errors"] == 1
+
+
+def test_load_nli_verifier_missing_path_fails_closed(tmp_path):
+    missing_dir = str(tmp_path / "does-not-exist-nli")
+    verifier = gr.load_nli_verifier(missing_dir, local_files_only=True)
+    vd = verifier("Some premise.", "Some claim.")
+    assert vd.label == "error"
+    assert vd.error and "not found" in vd.error
+
+    out, report = gr.filter_grounded_answer(
+        "Some claim [doc#1].", {"doc#1": "Some premise."}, verifier=verifier
+    )
+    assert out == gr.DEFAULT_ABSTENTION
+    assert report["verifier_errors"] == 1
+
+
+def test_labeled_negation_quantity_and_multispan_battery():
+    evidence = {
+        "doc#1": (
+            "Background intro. "
+            "Plain hybrid recall is 0.67 on Stage B. "
+            "Graph walk does not beat plain hybrid recall on Stage B. "
+            "BreadBowl-Embed achieves 49x speedup over MiniLM."
+        ),
+        "doc#2": "Secondary span: Cross-encoder CE_TAU is 0.0 with CE_POOL 50.",
+    }
+
+    def labeled_nli(premise: str, claim: str) -> dict:
+        p, c = premise.lower(), claim.lower()
+        # Negation flip
+        if "does not beat" in p and "beats" in c and "not" not in c:
+            return {"entailment": 0.03, "contradiction": 0.94, "neutral": 0.03}
+        # Quantity mismatch
+        if "49x" in p and "4.9x" in c:
+            return {"entailment": 0.04, "contradiction": 0.91, "neutral": 0.05}
+        if "0.67" in p and "0.67" in c and "does not beat" in p and "does not beat" in c:
+            return {"entailment": 0.93, "contradiction": 0.02, "neutral": 0.05}
+        if "ce_tau is 0.0" in p and "ce_tau is 0.0" in c:
+            return {"entailment": 0.91, "contradiction": 0.02, "neutral": 0.07}
+        return {"entailment": 0.10, "contradiction": 0.10, "neutral": 0.80}
+
+    answer = (
+        "Graph walk does not beat plain hybrid where recall is 0.67 [doc#1]. "
+        "Graph walk beats plain hybrid [doc#1]. "
+        "BreadBowl achieves 4.9x speedup [doc#1]. "
+        "CE_TAU is 0.0 across windows [doc#1, doc#2]."
+    )
+    filtered, report = gr.filter_grounded_answer(answer, evidence, verifier=labeled_nli)
+    assert "0.67" in filtered
+    assert "CE_TAU is 0.0" in filtered
+    assert "beats plain hybrid" not in filtered
+    assert "4.9x" not in filtered
+    assert report["kept_claims"] == 2
+    assert report["dropped_unentailed"] == 2
+
+
+def test_chunk_child_windows_respects_budget_and_preserves_parent_offsets():
+    raw = " ".join(f"Sentence number {i} discusses retrieval." for i in range(80))
+    windows = gr.chunk_child_windows(raw, source_id="arxiv/2601_00001#7", max_tokens=128)
+    assert len(windows) >= 2
+    for w in windows:
+        assert w.source_id == "arxiv/2601_00001#7"
+        assert len(w.text) <= 128 * 3
+        assert raw[w.start_char : w.end_char] == w.text
