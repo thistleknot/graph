@@ -917,7 +917,10 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                     "junk_chunks_omitted": 0, "community": None,
                 } for h in res["results"]]
                 return {"query": query, "mode": mode, "build": 1163, "results": hits, "warnings": res["warnings"]}
-            graph_build, chunk_build = resolve_release(conn, bm25_conn)
+            try:
+                graph_build, chunk_build = resolve_release(conn, bm25_conn)
+            except RuntimeError as exc:
+                raise HTTPException(503, f"active graph or BM25 build is missing: {exc}") from exc
             return search_section_graph(conn, bm25_conn, query, k, mode, include_references, max_chars,
                                         label, graph_build, chunk_build)
         finally:
@@ -1141,6 +1144,8 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             return {"aggregate_job": receipt, "answer_kind": "aggregate_job", "question": request.question}
 
         deadline = time.monotonic() + request.timeout_seconds
+        if request.include_community_map and not COMMUNITY_MAP_PATH.is_file():
+            raise HTTPException(status_code=503, detail="community map image is unavailable")
         conn = connect()
         bm25_conn = connect_bm25()
         try:
@@ -1178,8 +1183,6 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                     "evidence": evidence,
                     "warnings": warnings,
                 }
-            if request.include_community_map and not COMMUNITY_MAP_PATH.is_file():
-                raise HTTPException(status_code=503, detail="community map image is unavailable")
             set_request_statement_timeout(conn, deadline)
             set_request_statement_timeout(bm25_conn, deadline)
             require_request_budget(deadline)
@@ -1329,6 +1332,8 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
             graph_build, chunk_build = resolve_release(conn, bm25_conn)
             got = get_section_from_graph(conn, bm25_conn, doc_id, section_idx, max_chars, label,
                                          graph_build, chunk_build)
+        except RuntimeError as exc:
+            raise HTTPException(503, f"active graph or BM25 build is missing: {exc}") from exc
         finally:
             conn.close()
             bm25_conn.close()

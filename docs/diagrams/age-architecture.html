@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Markdown to AGE Retrieval &#8212; ChunkGraph AGE Architecture  documentation</title>
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="_static/basic.css?v=686e5160" />
+    <link rel="stylesheet" type="text/css" href="_static/alabaster.css?v=27fed22d" />
+    <link rel="stylesheet" type="text/css" href="_static/graphviz.css?v=4ae1632d" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-data-viewer/jsonview.bundle.css?v=f6ef2277" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/libs/html/datatables.min.css?v=4b4fd840" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/needstable.css?v=5e1b6797" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_core.css?v=f5b60a78" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_links.css?v=2150a916" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_style.css?v=92936fa5" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_toggle.css?v=5c6620df" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/modern.css?v=803738c0" />
+    <script src="_static/jquery.js?v=5d32c60e"></script>
+    <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+    <script src="_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="_static/doctools.js?v=9bcbadda"></script>
+    <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/sphinx-data-viewer/jsonview.bundle.js?v=18cd53c5"></script>
+    <script src="_static/sphinx-data-viewer/jsonview_loader.js?v=f7ff7e7d"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables.min.js?v=8a4aee21"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables_loader.js?v=a2cae175"></script>
+    <script src="_static/sphinx-needs/libs/html/sphinx_needs_collapse.js?v=dca66431"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="prev" title="Global aggregate pipeline" href="global-aggregate.html" />
+   
+  <link rel="stylesheet" href="_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <section id="markdown-to-age-retrieval">
+<h1>Markdown to AGE Retrieval<a class="headerlink" href="#markdown-to-age-retrieval" title="Link to this heading">¶</a></h1>
+<section id="scope">
+<h2>Scope<a class="headerlink" href="#scope" title="Link to this heading">¶</a></h2>
+<p>The build path starts from the selected arXiv Markdown root and persists a
+section build to PostgreSQL. The AGE snapshot mirrors section adjacency. A
+release record pins one validated section build and BM25 generation. The active
+<code class="docutils literal notranslate"><span class="pre">raxiv_graphrag</span></code> Open WebUI Filter calls the graph API; AGE is its default
+neighbor backend, SQL remains selectable, and the generated three-query UMAP
+map can be sent to final synthesis and shown in the answer.</p>
+</section>
+<section id="sphinx-needs-components-and-workflow">
+<h2>Sphinx-Needs components and workflow<a class="headerlink" href="#sphinx-needs-components-and-workflow" title="Link to this heading">¶</a></h2>
+<p>Each component need records the code or store that owns a handoff. Typed links
+label the transfer in the generated graph, so a link change updates the
+workflow diagram from the same records.</p>
+<div class="need_container docutils container" id="SNCB-a5bd6f1e">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_MARKDOWN">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Selected Markdown root</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_MARKDOWN" title="C_MARKDOWN">C_MARKDOWN</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">feeds: <span class="feeds"><span><a class="reference internal" href="#C_SECTION_CORPUS" title="C_MARKDOWN">C_SECTION_CORPUS</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Source input: the operator-selected directory of arXiv Markdown files.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-b2859ea3">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_SECTION_CORPUS">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Section corpus builder</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_SECTION_CORPUS" title="C_SECTION_CORPUS">C_SECTION_CORPUS</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">receives from: <span class="feeds"><span><a class="reference internal" href="#C_MARKDOWN" title="C_SECTION_CORPUS">C_MARKDOWN</a></span></span></div>
+<div class="line">produces: <span class="produces"><span><a class="reference internal" href="#C_FEATURES" title="C_SECTION_CORPUS">C_FEATURES</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">src/section_corpus.py</span></code> extracts usable sections and preserves document
+identity and section text.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-8be0c914">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_FEATURES">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Section representations</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_FEATURES" title="C_FEATURES">C_FEATURES</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">feeds: <span class="feeds"><span><a class="reference internal" href="#C_GRAPH_MAP" title="C_FEATURES">C_GRAPH_MAP</a></span></span></div>
+<div class="line">receives from: <span class="produces"><span><a class="reference internal" href="#C_SECTION_CORPUS" title="C_FEATURES">C_SECTION_CORPUS</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">src/section_embed.py</span></code> and <code class="docutils literal notranslate"><span class="pre">src/section_sparse.py</span></code> create the dense and
+sparse representations consumed by graph construction.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-fa5cd37b">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GRAPH_MAP">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Section graph builder</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GRAPH_MAP" title="C_GRAPH_MAP">C_GRAPH_MAP</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">receives from: <span class="feeds"><span><a class="reference internal" href="#C_FEATURES" title="C_GRAPH_MAP">C_FEATURES</a></span></span></div>
+<div class="line">persists: <span class="persists"><span><a class="reference internal" href="#C_SECTION_STORE" title="C_GRAPH_MAP">C_SECTION_STORE</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">src/section_map.py</span></code> builds the fused similarity graph, communities, and
+saved build artifact.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-b8913425">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_SECTION_STORE">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Section store</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_SECTION_STORE" title="C_SECTION_STORE">C_SECTION_STORE</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">is persisted by: <span class="persists"><span><a class="reference internal" href="#C_GRAPH_MAP" title="C_SECTION_STORE">C_GRAPH_MAP</a></span></span></div>
+<div class="line">writes snapshot to: <span class="writes_to"><span><a class="reference internal" href="#C_AGE_GRAPH" title="C_SECTION_STORE">C_AGE_GRAPH</a>, <a class="reference internal" href="#C_SECTION_DB" title="C_SECTION_STORE">C_SECTION_DB</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">src/section_store.py</span></code> commits the relational section build and its
+build-scoped AGE graph before publishing the live build.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-28d7e1f0">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_SECTION_DB">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Relational section database</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_SECTION_DB" title="C_SECTION_DB">C_SECTION_DB</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">is persisted by: <span class="persists"><span><a class="reference internal" href="section-map-enrichment.html#C_SM_ENTITIES" title="C_SECTION_DB">C_SM_ENTITIES</a>, <a class="reference internal" href="section-map-enrichment.html#C_SM_SUMMARY" title="C_SECTION_DB">C_SM_SUMMARY</a>, <a class="reference internal" href="section-map-enrichment.html#C_SM_TITLES" title="C_SECTION_DB">C_SM_TITLES</a></span></span></div>
+<div class="line">is written by: <span class="writes_to"><span><a class="reference internal" href="#C_SECTION_STORE" title="C_SECTION_DB">C_SECTION_STORE</a></span></span></div>
+<div class="line">is read by: <span class="reads"><span><a class="reference internal" href="#C_BM25_BUILDER" title="C_SECTION_DB">C_BM25_BUILDER</a>, <a class="reference internal" href="global-aggregate.html#C_GA_COUNTS" title="C_SECTION_DB">C_GA_COUNTS</a>, <a class="reference internal" href="#C_GRAPH_API" title="C_SECTION_DB">C_GRAPH_API</a>, <a class="reference internal" href="lexical-index.html#C_LX_INCREMENT" title="C_SECTION_DB">C_LX_INCREMENT</a>, <a class="reference internal" href="question-answering.html#C_QA_AGENT" title="C_SECTION_DB">C_QA_AGENT</a>, <a class="reference internal" href="question-answering.html#C_QA_RETRIEVE" title="C_SECTION_DB">C_QA_RETRIEVE</a>, <a class="reference internal" href="#C_RELEASE" title="C_SECTION_DB">C_RELEASE</a>, <a class="reference internal" href="section-map-enrichment.html#C_SM_ENTITIES" title="C_SECTION_DB">C_SM_ENTITIES</a>, <a class="reference internal" href="section-map-enrichment.html#C_SM_RENDER" title="C_SECTION_DB">C_SM_RENDER</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>PostgreSQL owns <code class="docutils literal notranslate"><span class="pre">sect_build</span></code>, <code class="docutils literal notranslate"><span class="pre">sect_node</span></code>, <code class="docutils literal notranslate"><span class="pre">sect_embedding</span></code>,
+<code class="docutils literal notranslate"><span class="pre">sect_edge</span></code>, and <code class="docutils literal notranslate"><span class="pre">sect_community</span></code>. It remains authoritative for section
+text, metadata, ranking inputs, and community data.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-4bf5d0a3">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_AGE_GRAPH">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Apache AGE graph</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_AGE_GRAPH" title="C_AGE_GRAPH">C_AGE_GRAPH</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">is written by: <span class="writes_to"><span><a class="reference internal" href="#C_SECTION_STORE" title="C_AGE_GRAPH">C_SECTION_STORE</a></span></span></div>
+<div class="line">is queried by: <span class="queries"><span><a class="reference internal" href="#C_GRAPH_API" title="C_AGE_GRAPH">C_GRAPH_API</a></span></span></div>
+<div class="line">returns neighbors to: <span class="returns_neighbors"><span><a class="reference internal" href="#C_GRAPH_API" title="C_AGE_GRAPH">C_GRAPH_API</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">arxiv_section_&lt;build_id&gt;</span></code> stores <code class="docutils literal notranslate"><span class="pre">Section</span></code> vertices and
+<code class="docutils literal notranslate"><span class="pre">SIMILAR_TO</span></code> relationships. AGE supplies neighbor expansion only.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-36ea291d">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_RELEASE">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Serving release pointer</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_RELEASE" title="C_RELEASE">C_RELEASE</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">receives from: <span class="produces"><span><a class="reference internal" href="lexical-index.html#C_LX_PUBLISH" title="C_RELEASE">C_LX_PUBLISH</a></span></span></div>
+<div class="line">is written by: <span class="writes_to"><span><a class="reference internal" href="#C_BM25_BUILDER" title="C_RELEASE">C_BM25_BUILDER</a></span></span></div>
+<div class="line">reads: <span class="reads"><span><a class="reference internal" href="#C_BM25_DB" title="C_RELEASE">C_BM25_DB</a>, <a class="reference internal" href="#C_SECTION_DB" title="C_RELEASE">C_SECTION_DB</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">sect_serving_release</span></code> pins the graph build and ready BM25 build used by
+requests.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-7513acc7">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_OWUI_FILTER">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Unified Open WebUI Filter</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_OWUI_FILTER" title="C_OWUI_FILTER">C_OWUI_FILTER</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">requests: <span class="requests"><span><a class="reference internal" href="#C_GRAPH_API" title="C_OWUI_FILTER">C_GRAPH_API</a></span></span></div>
+<div class="line">returns response to: <span class="returns_response"><span><a class="reference internal" href="#C_GRAPH_API" title="C_OWUI_FILTER">C_GRAPH_API</a>, <a class="reference internal" href="question-answering.html#C_QA_SYNTH" title="C_OWUI_FILTER">C_QA_SYNTH</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">src/owui_filter.py</span></code> sends the question, selected backend, and optional
+<code class="docutils literal notranslate"><span class="pre">include_community_map</span></code> flag to <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/agent</span></code>. It checks backend and map
+status, then displays evidence and the generated UMAP image.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-36661890">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GRAPH_API">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Graph API</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GRAPH_API" title="C_GRAPH_API">C_GRAPH_API</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">receives request from: <span class="requests"><span><a class="reference internal" href="#C_OWUI_FILTER" title="C_GRAPH_API">C_OWUI_FILTER</a></span></span></div>
+<div class="line">reads: <span class="reads"><span><a class="reference internal" href="#C_BM25_DB" title="C_GRAPH_API">C_BM25_DB</a>, <a class="reference internal" href="#C_SECTION_DB" title="C_GRAPH_API">C_SECTION_DB</a></span></span></div>
+<div class="line">queries: <span class="queries"><span><a class="reference internal" href="#C_AGE_GRAPH" title="C_GRAPH_API">C_AGE_GRAPH</a></span></span></div>
+<div class="line">returns neighbors to: <span class="returns_neighbors"><span><a class="reference internal" href="#C_AGE_GRAPH" title="C_GRAPH_API">C_AGE_GRAPH</a></span></span></div>
+<div class="line">calls for synthesis: <span class="calls_model"><span><a class="reference internal" href="#C_MODEL" title="C_GRAPH_API">C_MODEL</a></span></span></div>
+<div class="line">returns response to: <span class="returns_response"><span><a class="reference internal" href="#C_OWUI_FILTER" title="C_GRAPH_API">C_OWUI_FILTER</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">src/arxiv_rag_api.py</span></code> resolves one release pair, coordinates retrieval
+and synthesis, and returns retrieval evidence or an aggregate-job receipt.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-278eca31">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_BM25_DB">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">BM25 index database</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_BM25_DB" title="C_BM25_DB">C_BM25_DB</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">is persisted by: <span class="persists"><span><a class="reference internal" href="lexical-index.html#C_LX_INCREMENT" title="C_BM25_DB">C_LX_INCREMENT</a></span></span></div>
+<div class="line">is written by: <span class="writes_to"><span><a class="reference internal" href="#C_BM25_BUILDER" title="C_BM25_DB">C_BM25_BUILDER</a></span></span></div>
+<div class="line">is read by: <span class="reads"><span><a class="reference internal" href="#C_GRAPH_API" title="C_BM25_DB">C_GRAPH_API</a>, <a class="reference internal" href="#C_RELEASE" title="C_BM25_DB">C_RELEASE</a></span></span></div>
+<div class="line">is queried by: <span class="queries"><span><a class="reference internal" href="question-answering.html#C_QA_RETRIEVE" title="C_BM25_DB">C_QA_RETRIEVE</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>The separate <code class="docutils literal notranslate"><span class="pre">langchain_postgres</span></code> database provides sparse BPE/BM25
+candidates; it is not stored in the AGE graph database.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-293e29a7">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_BM25_BUILDER">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">BM25 index builder</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_BM25_BUILDER" title="C_BM25_BUILDER">C_BM25_BUILDER</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">writes snapshot to: <span class="writes_to"><span><a class="reference internal" href="#C_BM25_DB" title="C_BM25_BUILDER">C_BM25_DB</a>, <a class="reference internal" href="#C_RELEASE" title="C_BM25_BUILDER">C_RELEASE</a></span></span></div>
+<div class="line">receives request from: <span class="requests"><span><a class="reference internal" href="lexical-index.html#C_LX_INCREMENT" title="C_BM25_BUILDER">C_LX_INCREMENT</a></span></span></div>
+<div class="line">reads: <span class="reads"><span><a class="reference internal" href="#C_SECTION_DB" title="C_BM25_BUILDER">C_SECTION_DB</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p><code class="docutils literal notranslate"><span class="pre">src/ingest_arxiv_sparsevec.py</span></code> validates a candidate generation before
+moving the serving release pointer.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-def2332e">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_MODEL">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Selected synthesis model</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_MODEL" title="C_MODEL">C_MODEL</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">is called by: <span class="calls_model"><span><a class="reference internal" href="global-aggregate.html#C_GA_CLASSIFIER" title="C_MODEL">C_GA_CLASSIFIER</a>, <a class="reference internal" href="#C_GRAPH_API" title="C_MODEL">C_GRAPH_API</a>, <a class="reference internal" href="question-answering.html#C_QA_AGENT" title="C_MODEL">C_QA_AGENT</a>, <a class="reference internal" href="question-answering.html#C_QA_GATE" title="C_MODEL">C_QA_GATE</a>, <a class="reference internal" href="question-answering.html#C_QA_SYNTH" title="C_MODEL">C_QA_SYNTH</a>, <a class="reference internal" href="section-map-enrichment.html#C_SM_SUMMARY" title="C_MODEL">C_SM_SUMMARY</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>The API forwards the selected model to the answer pipeline after retrieval.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<figure class="align-center" id="needflow-age-architecture-0">
+<div class="graphviz"><img src="_images/needflow-901487329f7639dbbc6247e785c4ffd2876ca53c.png" alt="Markdown section build and AGE-backed Open WebUI retrieval component flow" usemap="#needflow" class="graphviz" /></div>
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="age-architecture.html#C_MARKDOWN" target="_top" title="C_MARKDOWN" alt="" coords="5,97,170,185"/>
+<area shape="rect" id="node2" href="age-architecture.html#C_SECTION_CORPUS" target="_top" title="C_SECTION_CORPUS" alt="" coords="306,97,478,185"/>
+<area shape="rect" id="node3" href="age-architecture.html#C_FEATURES" target="_top" title="C_FEATURES" alt="" coords="641,97,801,185"/>
+<area shape="rect" id="node4" href="age-architecture.html#C_GRAPH_MAP" target="_top" title="C_GRAPH_MAP" alt="" coords="937,97,1085,185"/>
+<area shape="rect" id="node5" href="age-architecture.html#C_SECTION_STORE" target="_top" title="C_SECTION_STORE" alt="" coords="1237,106,1399,175"/>
+<area shape="rect" id="node6" href="age-architecture.html#C_SECTION_DB" target="_top" title="C_SECTION_DB" alt="" coords="2433,66,2572,173"/>
+<area shape="rect" id="node7" href="age-architecture.html#C_AGE_GRAPH" target="_top" title="C_AGE_GRAPH" alt="" coords="1635,331,1778,419"/>
+<area shape="rect" id="node10" href="age-architecture.html#C_GRAPH_API" target="_top" title="C_GRAPH_API" alt="" coords="2042,411,2172,481"/>
+<area shape="rect" id="node8" href="age-architecture.html#C_RELEASE" target="_top" title="C_RELEASE" alt="" coords="2028,142,2186,230"/>
+<area shape="rect" id="node11" href="age-architecture.html#C_BM25_DB" target="_top" title="C_BM25_DB" alt="" coords="2435,237,2570,325"/>
+<area shape="rect" id="node9" href="age-architecture.html#C_OWUI_FILTER" target="_top" title="C_OWUI_FILTER" alt="" coords="2430,565,2575,653"/>
+<area shape="rect" id="node13" href="age-architecture.html#C_MODEL" target="_top" title="C_MODEL" alt="" coords="2421,438,2584,526"/>
+<area shape="rect" id="node12" href="age-architecture.html#C_BM25_BUILDER" target="_top" title="C_BM25_BUILDER" alt="" coords="1628,142,1785,230"/>
+</map><figcaption>
+<p><span class="caption-text">Build and retrieval handoffs</span><a class="headerlink" href="#needflow-age-architecture-0" title="Link to this image">¶</a></p>
+</figcaption>
+</figure>
+</section>
+<section id="class-style-component-view">
+<h2>Class-style component view<a class="headerlink" href="#class-style-component-view" title="Link to this heading">¶</a></h2>
+<p>The boxes summarize the data and operations owned by each component. The
+direction of the arrows shows the build-time or request-time handoff; the
+<code class="docutils literal notranslate"><span class="pre">returns</span></code> edge marks the response path back to Open WebUI.</p>
+<figure class="align-default" id="id1">
+<div class="graphviz"><img src="_images/graphviz-30774f7cfb8234513a009fa5e84aab0d7821f2fa.png" alt="Class-style view of Markdown ingest, PostgreSQL and AGE storage, and Open WebUI retrieval" class="graphviz" /></div>
+<figcaption>
+<p><span class="caption-text">Component responsibilities and runtime interfaces</span><a class="headerlink" href="#id1" title="Link to this image">¶</a></p>
+</figcaption>
+</figure>
+</section>
+<section id="data-ownership">
+<h2>Data ownership<a class="headerlink" href="#data-ownership" title="Link to this heading">¶</a></h2>
+<ul class="simple">
+<li><p><strong>Relational PostgreSQL</strong> owns the section build, exact dense ranking inputs,
+section text, communities, and metadata.</p></li>
+<li><p><strong>The BM25 PostgreSQL database</strong> supplies sparse candidates through its own
+BPE/BM25 index.</p></li>
+<li><p><strong>Apache AGE</strong> traverses section-to-section <code class="docutils literal notranslate"><span class="pre">SIMILAR_TO</span></code> neighbors; it does
+not replace either ranking store or own answer synthesis.</p></li>
+<li><p><strong>The unified Open WebUI Filter</strong> selects AGE by default, keeps SQL available,
+checks the reported backend, and renders the repository map with returned evidence.</p></li>
+<li><p><strong>The serving release pointer</strong> is the commit point for a matched graph and
+BM25 pair; local <code class="docutils literal notranslate"><span class="pre">live</span></code> markers remain build-tool state.</p></li>
+</ul>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>The unified filter keeps both backend choices under the existing
+<code class="docutils literal notranslate"><span class="pre">raxiv_graphrag</span></code> identity. API retrieval defaults remain SQL for callers
+outside this Open WebUI function.</p>
+</div>
+</section>
+</section>
+
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h1 class="logo"><a href="index.html">ChunkGraph AGE Architecture</a></h1>
+
+
+
+
+
+
+
+
+
+<search id="searchbox" style="display: none" role="search">
+    <div class="searchformwrapper">
+    <form class="search" action="search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Search"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script><h3>Navigation</h3>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="requirements.html">Requirements</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uml-class-view.html">UML class view of the entity model</a></li>
+<li class="toctree-l1"><a class="reference internal" href="chunk-graph.html">Chunk graph build</a></li>
+<li class="toctree-l1"><a class="reference internal" href="section-map-enrichment.html">Section map enrichment and review</a></li>
+<li class="toctree-l1"><a class="reference internal" href="lexical-index.html">Lexical index and corpus updates</a></li>
+<li class="toctree-l1"><a class="reference internal" href="question-answering.html">Question answering pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="global-aggregate.html">Global aggregate pipeline</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Markdown to AGE Retrieval</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#scope">Scope</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#sphinx-needs-components-and-workflow">Sphinx-Needs components and workflow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#class-style-component-view">Class-style component view</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#data-ownership">Data ownership</a></li>
+</ul>
+</li>
+</ul>
+
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="index.html">Documentation overview</a><ul>
+      <li>Previous: <a href="global-aggregate.html" title="previous chapter">Global aggregate pipeline</a></li>
+  </ul></li>
+</ul>
+</div>
+
+
+
+
+
+
+
+
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 8.1.3</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+      |
+      <a href="_sources/age-architecture.rst.txt"
+          rel="nofollow">Page source</a>
+    </div>
+
+    
+
+    
+  </body>
+</html>

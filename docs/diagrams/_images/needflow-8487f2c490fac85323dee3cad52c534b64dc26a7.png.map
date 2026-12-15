@@ -1,0 +1,9 @@
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="chunk-graph.html#C_CG_CORPUS" target="_top" title="C_CG_CORPUS" alt="" coords="5,72,158,141"/>
+<area shape="rect" id="node2" href="chunk-graph.html#C_CG_CHUNKER" target="_top" title="C_CG_CHUNKER" alt="" coords="294,72,443,141"/>
+<area shape="rect" id="node3" href="chunk-graph.html#C_CG_SPARSE" target="_top" title="C_CG_SPARSE" alt="" coords="579,5,709,93"/>
+<area shape="rect" id="node4" href="chunk-graph.html#C_CG_DENSE" target="_top" title="C_CG_DENSE" alt="" coords="581,117,707,205"/>
+<area shape="rect" id="node5" href="chunk-graph.html#C_CG_EDGES" target="_top" title="C_CG_EDGES" alt="" coords="872,63,1001,150"/>
+<area shape="rect" id="node6" href="chunk-graph.html#C_CG_COMMUNITY" target="_top" title="C_CG_COMMUNITY" alt="" coords="1164,63,1332,150"/>
+<area shape="rect" id="node7" href="chunk-graph.html#C_CG_STORE" target="_top" title="C_CG_STORE" alt="" coords="1484,72,1620,141"/>
+</map>

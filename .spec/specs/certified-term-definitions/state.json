@@ -1,0 +1,21 @@
+{
+  "feature": "certified-term-definitions",
+  "kind": "feature",
+  "phase": "implement",
+  "approvals": {
+    "requirements": "2026-12-01",
+    "design": "2026-12-01",
+    "tasks": "2026-12-01"
+  },
+  "scope": [
+    "src/section_graphrag.py",
+    "tests/test_section_graphrag.py",
+    "pending_work.md",
+    "interpretations.md",
+    ".tmp/plan.md",
+    ".tmp/critique.md",
+    ".tmp/critique-todo.md",
+    ".spec/specs/certified-term-definitions/**"
+  ],
+  "created": "2026-12-01T00:00:00Z"
+}

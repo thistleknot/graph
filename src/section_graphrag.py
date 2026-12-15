@@ -870,7 +870,9 @@ class SectionGraph:
                                   "unmatched_bm25_sections": len(bm25_keys - graph_keys)}
             assert not missing_keys, "BM25 metadata is missing %d active graph sections; rebuild from the live section build" % len(missing_keys)
         self.mu = np.asarray(self.params["mu"], np.float32)
-        self.model = _static_model(os.path.expanduser(model_dir or "~/models/m2v-jina-v5-nano-256"))
+        self.dense_model = self.params.get("model", "m2v-jina-v5-nano-256")
+        self.dim = int(self.params.get("dim", len(self.mu)))
+        self.model = None if (self.dense_model == "nomic-embed-text:latest" and model_dir is None) else _static_model(os.path.expanduser(model_dir or "~/models/m2v-jina-v5-nano-256"))
         self.genre = (_cached_release_resource(
             ("genre", self.build),
             lambda: frozenset(r[0] for r in conn.execute(
@@ -898,6 +900,17 @@ class SectionGraph:
 
     def embed(self, text: str) -> np.ndarray:
         import section_embed as se
+        if self.dense_model == "nomic-embed-text:latest":
+            import httpx
+            import embed_chunks as ec
+            r = httpx.post(
+                ec.OLLAMA_EMBED_URL,
+                json={"model": ec.MODEL, "input": ["search_query: " + text]},
+                timeout=30.0,
+            )
+            r.raise_for_status()
+            raw = ec.l2_normalize(np.asarray(r.json()["embeddings"], dtype=np.float32)[:, :self.dim])
+            return se.center(raw, self.mu)[0][0]
         return se.center(se.pool(self.model, [text]), self.mu)[0][0]
 
     def ranked(self, question: str, selected_terms: list[str] | None = None,

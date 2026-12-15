@@ -1,0 +1,13 @@
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="age-architecture.html#C_MARKDOWN" target="_top" title="C_MARKDOWN" alt="" coords="5,56,170,144"/>
+<area shape="rect" id="node2" href="age-architecture.html#C_SECTION_CORPUS" target="_top" title="C_SECTION_CORPUS" alt="" coords="306,56,478,144"/>
+<area shape="rect" id="node3" href="age-architecture.html#C_FEATURES" target="_top" title="C_FEATURES" alt="" coords="641,56,801,144"/>
+<area shape="rect" id="node4" href="age-architecture.html#C_GRAPH_MAP" target="_top" title="C_GRAPH_MAP" alt="" coords="937,56,1085,144"/>
+<area shape="rect" id="node5" href="age-architecture.html#C_SECTION_STORE" target="_top" title="C_SECTION_STORE" alt="" coords="1237,65,1399,134"/>
+<area shape="rect" id="node6" href="age-architecture.html#C_SECTION_DB" target="_top" title="C_SECTION_DB" alt="" coords="2405,5,2544,112"/>
+<area shape="rect" id="node7" href="age-architecture.html#C_AGE_GRAPH" target="_top" title="C_AGE_GRAPH" alt="" coords="1628,108,1771,196"/>
+<area shape="rect" id="node9" href="age-architecture.html#C_GRAPH_API" target="_top" title="C_GRAPH_API" alt="" coords="2014,188,2145,257"/>
+<area shape="rect" id="node8" href="age-architecture.html#C_OWUI_FILTER" target="_top" title="C_OWUI_FILTER" alt="" coords="2380,148,2569,236"/>
+<area shape="rect" id="node10" href="age-architecture.html#C_BM25_DB" target="_top" title="C_BM25_DB" alt="" coords="2407,275,2542,362"/>
+<area shape="rect" id="node11" href="age-architecture.html#C_MODEL" target="_top" title="C_MODEL" alt="" coords="2393,387,2556,474"/>
+</map>

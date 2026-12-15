@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Lexical index and corpus updates &#8212; ChunkGraph AGE Architecture  documentation</title>
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="_static/basic.css?v=686e5160" />
+    <link rel="stylesheet" type="text/css" href="_static/alabaster.css?v=27fed22d" />
+    <link rel="stylesheet" type="text/css" href="_static/graphviz.css?v=4ae1632d" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-data-viewer/jsonview.bundle.css?v=f6ef2277" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/libs/html/datatables.min.css?v=4b4fd840" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/needstable.css?v=5e1b6797" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_core.css?v=f5b60a78" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_links.css?v=2150a916" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_style.css?v=92936fa5" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_toggle.css?v=5c6620df" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/modern.css?v=803738c0" />
+    <script src="_static/jquery.js?v=5d32c60e"></script>
+    <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+    <script src="_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="_static/doctools.js?v=9bcbadda"></script>
+    <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/sphinx-data-viewer/jsonview.bundle.js?v=18cd53c5"></script>
+    <script src="_static/sphinx-data-viewer/jsonview_loader.js?v=f7ff7e7d"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables.min.js?v=8a4aee21"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables_loader.js?v=a2cae175"></script>
+    <script src="_static/sphinx-needs/libs/html/sphinx_needs_collapse.js?v=dca66431"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Question answering pipeline" href="question-answering.html" />
+    <link rel="prev" title="Section map enrichment and review" href="section-map-enrichment.html" />
+   
+  <link rel="stylesheet" href="_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <section id="lexical-index-and-corpus-updates">
+<h1>Lexical index and corpus updates<a class="headerlink" href="#lexical-index-and-corpus-updates" title="Link to this heading">¶</a></h1>
+<section id="scope">
+<h2>Scope<a class="headerlink" href="#scope" title="Link to this heading">¶</a></h2>
+<p>The lexical index stores the keyword vectors that the retrieval service ranks
+chunks with. A full build fixes the vocabulary and term weights for its
+generation, and an incremental cycle adds newly extracted papers under those
+frozen settings, so each added chunk equals the chunk a full build would give.
+The sources are <code class="docutils literal notranslate"><span class="pre">src/ingest_arxiv_sparsevec.py</span></code>, <code class="docutils literal notranslate"><span class="pre">src/sparsevec_store.py</span></code>
+and <code class="docutils literal notranslate"><span class="pre">src/arxiv_graph_service.py</span></code>. The full build is the BM25 builder and
+database described in <code class="docutils literal notranslate"><span class="pre">age-architecture</span></code>.</p>
+</section>
+<section id="sphinx-needs-components-and-workflow">
+<h2>Sphinx-Needs components and workflow<a class="headerlink" href="#sphinx-needs-components-and-workflow" title="Link to this heading">¶</a></h2>
+<div class="need_container docutils container" id="SNCB-e633e023">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_LX_CYCLE">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Update cycle</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_LX_CYCLE" title="C_LX_CYCLE">C_LX_CYCLE</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">feeds: <span class="feeds"><span><a class="reference internal" href="#C_LX_INCREMENT" title="C_LX_CYCLE">C_LX_INCREMENT</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Starts a cycle every thirty minutes at a fixed minute, and skips the cycle
+when the previous one is still running, its input is held, or the graphics
+memory is more than half used.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-56627898">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_LX_INCREMENT">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Incremental ingest</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_LX_INCREMENT" title="C_LX_INCREMENT">C_LX_INCREMENT</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">receives from: <span class="feeds"><span><a class="reference internal" href="#C_LX_CYCLE" title="C_LX_INCREMENT">C_LX_CYCLE</a></span></span></div>
+<div class="line">persists: <span class="persists"><span><a class="reference internal" href="age-architecture.html#C_BM25_DB" title="C_LX_INCREMENT">C_BM25_DB</a></span></span></div>
+<div class="line">requests: <span class="requests"><span><a class="reference internal" href="age-architecture.html#C_BM25_BUILDER" title="C_LX_INCREMENT">C_BM25_BUILDER</a></span></span></div>
+<div class="line">reads: <span class="reads"><span><a class="reference internal" href="age-architecture.html#C_SECTION_DB" title="C_LX_INCREMENT">C_SECTION_DB</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Finds papers not yet indexed, chunks them with the frozen settings, computes
+their vectors, places each paper in the nearest community, and stores the
+results together. Requests a full build once the added chunks reach the
+rebuild fraction of the build’s size.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-97c7713b">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_LX_PUBLISH">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Serving pair publisher</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_LX_PUBLISH" title="C_LX_PUBLISH">C_LX_PUBLISH</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">produces: <span class="produces"><span><a class="reference internal" href="age-architecture.html#C_RELEASE" title="C_LX_PUBLISH">C_RELEASE</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>After a full build is validated, publishes the graph generation and the
+keyword generation together as the pair the retrieval service serves.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="update-handoffs">
+<h2>Update handoffs<a class="headerlink" href="#update-handoffs" title="Link to this heading">¶</a></h2>
+<figure class="align-center" id="needflow-lexical-index-0">
+<div class="graphviz"><img src="_images/needflow-beab86a6709dd0f733d956641b0e0f25a51e241a.png" alt="Lexical index update cycle, incremental ingest against the section store and keyword database, requesting the full keyword build, and publishing the served pair" usemap="#needflow" class="graphviz" /></div>
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="lexical-index.html#C_LX_CYCLE" target="_top" title="C_LX_CYCLE" alt="" coords="5,117,145,186"/>
+<area shape="rect" id="node2" href="lexical-index.html#C_LX_INCREMENT" target="_top" title="C_LX_INCREMENT" alt="" coords="281,108,441,196"/>
+<area shape="rect" id="node3" href="lexical-index.html#C_LX_PUBLISH" target="_top" title="C_LX_PUBLISH" alt="" coords="7,5,143,93"/>
+</map><figcaption>
+<p><span class="caption-text">Lexical index update handoffs</span><a class="headerlink" href="#needflow-lexical-index-0" title="Link to this image">¶</a></p>
+</figcaption>
+</figure>
+</section>
+</section>
+
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h1 class="logo"><a href="index.html">ChunkGraph AGE Architecture</a></h1>
+
+
+
+
+
+
+
+
+
+<search id="searchbox" style="display: none" role="search">
+    <div class="searchformwrapper">
+    <form class="search" action="search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Search"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script><h3>Navigation</h3>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="requirements.html">Requirements</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uml-class-view.html">UML class view of the entity model</a></li>
+<li class="toctree-l1"><a class="reference internal" href="chunk-graph.html">Chunk graph build</a></li>
+<li class="toctree-l1"><a class="reference internal" href="section-map-enrichment.html">Section map enrichment and review</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Lexical index and corpus updates</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#scope">Scope</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#sphinx-needs-components-and-workflow">Sphinx-Needs components and workflow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#update-handoffs">Update handoffs</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="question-answering.html">Question answering pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="global-aggregate.html">Global aggregate pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="age-architecture.html">Markdown to AGE Retrieval</a></li>
+</ul>
+
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="index.html">Documentation overview</a><ul>
+      <li>Previous: <a href="section-map-enrichment.html" title="previous chapter">Section map enrichment and review</a></li>
+      <li>Next: <a href="question-answering.html" title="next chapter">Question answering pipeline</a></li>
+  </ul></li>
+</ul>
+</div>
+
+
+
+
+
+
+
+
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 8.1.3</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+      |
+      <a href="_sources/lexical-index.rst.txt"
+          rel="nofollow">Page source</a>
+    </div>
+
+    
+
+    
+  </body>
+</html>

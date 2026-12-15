@@ -299,6 +299,10 @@ The filter shows **Searching arXiv graph…**, then the retrieved evidence/paper
   Its `graph_backend` Valve defaults to `age`, with `sql` available as an explicit option; `include_community_map`
   defaults to true. The API generates one query-specific image token per request, serves that exact PNG to Open WebUI,
   and includes the same image only in final multimodal synthesis when requested.
+  Its `certified_terms` Valve defaults to false. When true, `POST /agent` adds the definitions a human certified in the
+  auto-ontology store (database `auto_ontology`, read through the read-only role named by `AUTO_ONTOLOGY_DSN` on the API
+  host) for terms the question uses, and returns the matched ids and names as `certified_terms`. An unreadable store is a
+  503, not a skipped block. Spec: `.spec/specs/certified-term-definitions`.
 An active Function attached to a model is available for selection; that alone does not prove it ran for a chat.
 Check for the retrieval status and **Retrieved graph evidence** before treating an answer as corpus-grounded.
 In direct chat API requests, include `"filter_ids": ["raxiv_graphrag"]`; in the UI, enable **raxiv graphrag** under

@@ -68,6 +68,11 @@ def test_agent_request_keeps_sql_default_and_accepts_age_backend():
         api.AgentRequest(question="graph query", graph_backend="missing")
 
 
+def test_agent_request_leaves_certified_terms_off_unless_asked_G27():
+    assert api.AgentRequest(question="graph query").certified_terms is False
+    assert api.AgentRequest(question="graph query", certified_terms=True).certified_terms is True
+
+
 def test_agent_response_variants_discriminate_retrieval_from_aggregate_receipts():
     retrieval = api.AgentRetrievalResponse(
         answer_kind="retrieval", final="answer", build=1, graph_backend="age",
@@ -101,6 +106,8 @@ def conn():
     build_library(c)
     build_library(c, "arxiv_sect_bpe")
     c.execute("CREATE TABLE IF NOT EXISTS sect_build (build_id bigserial PRIMARY KEY, tag text NOT NULL, live boolean NOT NULL DEFAULT true, params jsonb NOT NULL DEFAULT '{}')")
+    c.execute("CREATE TABLE IF NOT EXISTS sect_serving_release (tag text PRIMARY KEY, graph_build_id bigint NOT NULL, bm25_label text NOT NULL, bm25_build_id bigint NOT NULL, published_at timestamptz NOT NULL DEFAULT now())")
+    c.execute("DELETE FROM sect_serving_release WHERE tag = 'xpa'")
     c.execute("INSERT INTO sect_build (tag, params) VALUES ('xpa', '{}'::jsonb)")
     yield c
     c.execute("DELETE FROM lex_build WHERE label = %s", (LABEL,))
@@ -109,6 +116,7 @@ def conn():
     c.execute("DELETE FROM lex_chunk_meta WHERE label = %s", ("arxiv_sect_bpe",))
     ss.reset_label_tables(c, LABEL)
     ss.reset_label_tables(c, "arxiv_sect_bpe")
+    c.execute("DELETE FROM sect_serving_release WHERE tag = 'xpa'")
     c.execute("DELETE FROM sect_build WHERE tag = 'xpa'")
     c.close()
 
@@ -320,6 +328,7 @@ def client(conn):
 def test_startup_warms_database_dense_encoder_and_cross_encoder(conn, monkeypatch):
     from fastapi.testclient import TestClient
     import section_graphrag as graph
+    import section_store as store
 
     calls = []
 
@@ -330,13 +339,15 @@ def test_startup_warms_database_dense_encoder_and_cross_encoder(conn, monkeypatc
     class WarmGraph:
         build = 123
 
-        def __init__(self, conn, tag, chunk_label=None, bm25_conn=None):
+        def __init__(self, conn, tag, chunk_label=None, bm25_conn=None,
+                     graph_build_id=None, chunk_build_id=None):
             assert tag == "xpa" and chunk_label == LABEL and bm25_conn is not None
 
         def embed(self, text):
             calls.append(("graph", text))
             return fake_query(text)
 
+    monkeypatch.setattr(store, "serving_release", lambda *_args: (1, LABEL, 1))
     monkeypatch.setattr(graph, "SectionGraph", WarmGraph)
     monkeypatch.setattr(graph, "cross_scores", warm_cross)
     app = api.create_app(label=LABEL, dsn=ss.DSN.rsplit("/", 1)[0] + "/" + TEST_DB,
@@ -350,7 +361,7 @@ def test_startup_warms_database_dense_encoder_and_cross_encoder(conn, monkeypatc
 
 
 def test_the_search_endpoint_returns_whole_sections_in_the_documented_shape(client, conn, monkeypatch):
-    monkeypatch.setattr(api, "search_section_graph", lambda db, bm25, query, k, mode, refs, max_chars, chunk_label:
+    monkeypatch.setattr(api, "search_section_graph", lambda db, bm25, query, k, mode, refs, max_chars, chunk_label, *_extra:
                         api.search(db, LABEL, frozen(db, LABEL), query, k, mode, refs, max_chars, fake_query))
     r = client.get("/search", params={"query": "platypus zebrafish quokka", "k": 2, "mode": "sparse", "max_chars": 100000})
     assert r.status_code == 200
@@ -374,9 +385,9 @@ def test_the_endpoints_refuse_bad_parameters_and_unknown_sections(client):
 
 
 def test_the_section_health_and_community_endpoints(client, monkeypatch):
-    monkeypatch.setattr(api, "search_section_graph", lambda db, bm25, query, k, mode, refs, max_chars, chunk_label:
+    monkeypatch.setattr(api, "search_section_graph", lambda db, bm25, query, k, mode, refs, max_chars, chunk_label, *_extra:
                         api.search(db, LABEL, frozen(db, LABEL), query, k, mode, refs, max_chars, fake_query))
-    monkeypatch.setattr(api, "get_section_from_graph", lambda db, bm25, doc_id, section_idx, max_chars, chunk_label:
+    monkeypatch.setattr(api, "get_section_from_graph", lambda db, bm25, doc_id, section_idx, max_chars, chunk_label, *_extra:
                         api.get_section(db, LABEL, doc_id, section_idx, max_chars))
     top = client.get("/search", params={"query": "platypus zebrafish quokka", "mode": "sparse", "k": 1}).json()["results"][0]
     sec = client.get("/section", params={"doc_id": top["doc_id"], "section_idx": top["section_idx"]}).json()
@@ -390,10 +401,20 @@ def test_the_section_health_and_community_endpoints(client, monkeypatch):
 def test_openwebui_can_read_the_surface_from_openapi(client):
     spec = client.get("/openapi.json").json()
     ops = {p: {m: d["operationId"] for m, d in item.items()} for p, item in spec["paths"].items()}
-    assert ops == {"/search": {"get": "search_arxiv"}, "/agent": {"post": "answer_with_section_graph"},
-                   "/section": {"get": "get_section"},
-                   "/communities": {"get": "list_communities"}, "/community-terms": {"get": "list_community_terms"},
-                   "/health": {"get": "health"}}
+    assert ops == {
+        "/search": {"get": "search_arxiv"},
+        "/sections/search": {"get": "search_arxiv_sections"},
+        "/aggregate": {"post": "submit_global_aggregate"},
+        "/aggregate/{job_id}": {"get": "get_global_aggregate"},
+        "/aggregate/{job_id}/resume": {"post": "resume_global_aggregate"},
+        "/agent": {"post": "answer_with_section_graph"},
+        "/section": {"get": "get_section"},
+        "/communities": {"get": "list_communities"},
+        "/community-terms": {"get": "list_community_terms"},
+        "/community-map.png": {"get": "get_community_map"},
+        "/community-map/{token}.png": {"get": "get_request_community_map"},
+        "/health": {"get": "health"},
+    }
     assert "WHOLE SECTION" in spec["info"]["description"]
     params = {p["name"]: p for p in spec["paths"]["/search"]["get"]["parameters"]}
     assert params["query"]["required"] is True and params["mode"]["schema"]["enum"] == ["hybrid", "sparse", "dense"]
@@ -414,6 +435,8 @@ def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(monkey
     class FakeConnection:
         def execute(self, *_args, **_kwargs):
             return self
+        def fetchone(self):
+            return None
         def close(self):
             calls["closed"] = calls.get("closed", 0) + 1
 
@@ -433,6 +456,11 @@ def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(monkey
         calls["agent_model"] = kwargs["agent_model"]
         calls["deadline"] = kwargs["deadline"]
         calls["community_map_image"] = kwargs["community_map_image"]
+        if kwargs.get("community_map_output"):
+            from pathlib import Path
+            out = Path(kwargs["community_map_output"])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"\x89PNG\r\n\x1a\nmap")
         return {
             "question": question,
             "seeds": [42],
@@ -502,6 +530,52 @@ def test_agent_endpoint_returns_json_safe_graph_report_and_selected_model(monkey
     assert calls["deadline"] == calls["rewrite_deadline"]
 
 
+def test_agent_endpoint_forwards_certified_terms_returns_the_rows_and_reports_an_unreadable_store_as_503_G27(monkeypatch, tmp_path):
+    """R5, R11. Absent field: the call gets False and the report has no `certified_terms`. True: the call gets True and the matched rows
+    come back. A store the stage cannot read is a 503 that names it, never a 500 and never a quiet skip."""
+    import section_graphrag as graph
+    import section_store as store
+    from fastapi.testclient import TestClient
+
+    seen = []
+
+    class FakeConnection:
+        def execute(self, *_args, **_kwargs):
+            return self
+        def fetchone(self):
+            return None
+        def close(self):
+            pass
+
+    class FakeGraph:
+        def __init__(self, conn, tag, bm25_conn=None, graph_backend="sql", graph_build_id=None, chunk_build_id=None):
+            self.conn, self.build = conn, 91
+
+    def fake_agent(sg, question, **kwargs):
+        seen.append(kwargs["certified_terms"])
+        return {"question": question, "seeds": [], "subgraph": [], "partials": [], "partials_rejected": [], "global_answer": "", "final": "final",
+                "evidence": [], "traversal": None, "section_scores": [], "section_threshold": 0.0, "question_rejected": "", "agent": {},
+                **({"certified_terms": [{"id": "t1", "name": "Agent"}]} if kwargs["certified_terms"] is True else {})}
+
+    monkeypatch.setattr(api.ss, "connect", lambda *args, **kwargs: FakeConnection())
+    monkeypatch.setattr(store, "serving_release", lambda *_args: (91, "arxiv_sect_bpe", 7))
+    monkeypatch.setattr(graph, "SectionGraph", FakeGraph)
+    monkeypatch.setattr(graph, "agent_answer", fake_agent)
+    monkeypatch.setattr(store, "sections", lambda conn, build, ords: {})
+    monkeypatch.setattr(store, "paper_titles", lambda conn, doc_ids: {})
+    monkeypatch.setattr(store, "summaries", lambda conn, build, cids: {})
+    with TestClient(api.create_app(warm_start=False, aggregate_jobs_path=tmp_path / "jobs.sqlite")) as client:
+        absent = client.post("/agent", json={"question": "How do agents use memory?"})
+        sent = client.post("/agent", json={"question": "How do agents use memory?", "certified_terms": True})
+        monkeypatch.setattr(graph, "agent_answer", lambda sg, question, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("certified term store unavailable: AUTO_ONTOLOGY_DSN is not set")))
+        broken = client.post("/agent", json={"question": "How do agents use memory?", "certified_terms": True})
+    assert absent.status_code == 200 and "certified_terms" not in absent.json()
+    assert sent.status_code == 200 and sent.json()["certified_terms"] == [{"id": "t1", "name": "Agent"}]
+    assert seen == [False, True]
+    assert broken.status_code == 503 and "certified term store unavailable" in broken.json()["detail"]
+
+
 def test_community_map_route_returns_the_configured_png(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
@@ -536,6 +610,8 @@ def test_agent_age_missing_graph_fails_without_sql_fallback(monkeypatch, tmp_pat
     class Connection:
         def execute(self, *_args, **_kwargs):
             return self
+        def fetchone(self):
+            return None
         def close(self):
             closed.append(True)
 
@@ -569,6 +645,8 @@ def test_agent_reports_model_failure_and_closes_both_connections(monkeypatch, fa
     class Connection:
         def execute(self, *_args, **_kwargs):
             return self
+        def fetchone(self):
+            return None
         def close(self):
             closed.append(True)
 
@@ -586,10 +664,12 @@ def test_agent_reports_model_failure_and_closes_both_connections(monkeypatch, fa
     assert len(closed) == 2 and len(deadlines) == 1
 
 
-def test_a_service_with_no_live_build_says_so_with_a_503(conn):
+def test_a_service_with_no_live_build_says_so_with_a_503(conn, monkeypatch):
     from fastapi.testclient import TestClient
+    import section_store as store
+    monkeypatch.setattr(store, "serving_release", lambda *_args: None)
     app = api.create_app(label="zz_api_nobuild", dsn=ss.DSN.rsplit("/", 1)[0] + "/" + TEST_DB,
-                         warm_start=False)
+                         bm25_dsn=ss.DSN.rsplit("/", 1)[0] + "/" + TEST_DB, warm_start=False)
     with TestClient(app) as c:
         r = c.get("/search", params={"query": "x"})
         assert r.status_code == 503 and "build is missing" in r.json()["detail"]
@@ -732,3 +812,67 @@ def test_api_restart_resume_reuses_completed_provider_calls(monkeypatch, tmp_pat
         assert recovered["result"]["provider_attempts_this_run"] == 0
         assert recovered["result"]["durable_responses_reused"] == 4
     assert provider_calls == []
+
+
+def test_section_and_search_return_503_on_release_mismatch_or_missing_build(monkeypatch):
+    import section_store as store
+    from fastapi.testclient import TestClient
+
+    class Connection:
+        def execute(self, *_args, **_kwargs):
+            return self
+        def fetchone(self):
+            return (False,)
+        def close(self):
+            pass
+
+    monkeypatch.setattr(api.ss, "connect", lambda *_args, **_kwargs: Connection())
+    monkeypatch.setattr(store, "serving_release", lambda *_args: (91, "other_label", 7))
+    with TestClient(api.create_app(label="zz_api", warm_start=False)) as client:
+        for res in (
+            client.get("/search", params={"query": "x"}),
+            client.get("/section", params={"doc_id": "arxiv/2601_0001", "section_idx": 0}),
+            client.post("/agent", json={"question": "graph query"}),
+        ):
+            assert res.status_code == 503
+            assert "other_label" in res.json()["detail"]
+
+
+def test_has_new_arxiv_store_routes_search_and_agent_and_checks_map_before_db(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    connects = []
+
+    class NewStoreConn:
+        def execute(self, *_args, **_kwargs):
+            return self
+        def fetchone(self):
+            return (True,)
+        def close(self):
+            pass
+
+    def tracking_connect(*_args, **_kwargs):
+        connects.append(True)
+        return NewStoreConn()
+
+    monkeypatch.setattr(api.ss, "connect", tracking_connect)
+    monkeypatch.setattr(api, "COMMUNITY_MAP_PATH", tmp_path / "missing.png")
+    monkeypatch.setattr(api, "search_arxiv_sections", lambda _conn, _q, k=8, mode="hybrid", max_chars=200000: {
+        "results": [{
+            "rank": 1, "score": 1.0, "doc_id": "arxiv/2601_0001", "url": "https://arxiv.org/abs/2601.0001",
+            "section_idx": 0, "matched_by": ["sparse"], "record_id": 10, "text": "body",
+            "truncated": False, "chars_total": 4,
+        }],
+        "warnings": [],
+    })
+    with TestClient(api.create_app(warm_start=False, aggregate_jobs_path=tmp_path / "jobs.sqlite")) as client:
+        missing_map = client.post("/agent", json={"question": "graph query", "include_community_map": True})
+        assert missing_map.status_code == 503
+        assert connects == []
+        search_res = client.get("/search", params={"query": "graph"})
+        assert search_res.status_code == 200 and search_res.json()["results"][0]["doc_id"] == "arxiv/2601_0001"
+        agent_res = client.post("/agent", json={"question": "graph query", "certified_terms": True})
+        assert agent_res.status_code == 200
+        assert agent_res.json()["route_mode"] == "retrieval_only_new_arxiv_store"
+        assert any("certified_terms ignored" in w for w in agent_res.json()["warnings"])
+

@@ -236,7 +236,7 @@ def test_unified_filter_selects_backend_and_rejects_a_mismatched_response():
 
     assert FakeClient.calls[0][1]["json"]["graph_backend"] == "age"
     assert FakeClient.calls[0][1]["json"]["answer_kind"] == "auto"
-    assert FakeClient.calls[0][1]["json"]["include_community_map"] is True
+    assert FakeClient.calls[0][1]["json"]["include_community_map"] is False
     assert FakeClient.calls[0][1]["json"]["timeout_seconds"] == 480.0
     assert FakeClient.timeouts == [490.0]
 
@@ -259,6 +259,20 @@ def test_unified_filter_selects_backend_and_rejects_a_mismatched_response():
     assert FakeClient.calls[0][1]["json"]["graph_backend"] == "sql"
 
 
+def test_unified_filter_sends_the_certified_terms_valve_off_by_default_G27():
+    body = {"messages": [{"role": "user", "content": "Latest question"}]}
+    for valve, expected in ((None, False), (True, True), (False, False)):
+        FakeClient.calls = []
+        FakeClient.payload = agent_report() | {"community_map_available": False, "community_map_included": False}
+        pipeline = owui_filter.Filter()
+        pipeline.valves.include_community_map = False                      # the map check is not under test here
+        if valve is not None:
+            pipeline.valves.certified_terms = valve
+        with patch.object(owui_filter.httpx, "AsyncClient", FakeClient):
+            asyncio.run(pipeline.inlet(dict(body), __metadata__={}))
+        assert FakeClient.calls[0][1]["json"]["certified_terms"] is expected
+
+
 def test_unified_filter_can_disable_map_context_and_rendering():
     FakeClient.calls = []
     FakeClient.payload = agent_report() | {"community_map_available": False, "community_map_included": False}
@@ -275,8 +289,8 @@ def test_unified_filter_can_disable_map_context_and_rendering():
 def test_rendered_retrieval_contains_repository_map_link_and_scope_disclosure():
     report = agent_report() | {"community_map_url": "http://graph.example/community-map.png"}
     rendered = owui_filter.Filter._render_visible_retrieval(report)
-    assert "![Repository-generated UMAP map with three example query panels](http://graph.example/community-map.png)" in rendered
-    assert "does not show this query's route or serve as evidence" in rendered
+    assert "![Query-specific community map with the live global summary and three corpus examples](http://graph.example/community-map.png)" in rendered
+    assert "The top panel shows this question's global community result and retrieval footprint; the three panels below are examples." in rendered
 
 
 def test_unified_filter_polls_global_tally_without_claiming_graph_traversal():

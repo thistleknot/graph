@@ -1,0 +1,8 @@
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="section-map-enrichment.html#C_SM_INVENTORY" target="_top" title="C_SM_INVENTORY" alt="" coords="13,323,173,410"/>
+<area shape="rect" id="node2" href="section-map-enrichment.html#C_SM_ENTITIES" target="_top" title="C_SM_ENTITIES" alt="" coords="319,332,478,401"/>
+<area shape="rect" id="node3" href="section-map-enrichment.html#C_SM_ARXIV" target="_top" title="C_SM_ARXIV" alt="" coords="317,220,480,308"/>
+<area shape="rect" id="node4" href="section-map-enrichment.html#C_SM_TITLES" target="_top" title="C_SM_TITLES" alt="" coords="21,229,165,298"/>
+<area shape="rect" id="node5" href="section-map-enrichment.html#C_SM_SUMMARY" target="_top" title="C_SM_SUMMARY" alt="" coords="5,117,181,205"/>
+<area shape="rect" id="node6" href="section-map-enrichment.html#C_SM_RENDER" target="_top" title="C_SM_RENDER" alt="" coords="19,5,167,93"/>
+</map>

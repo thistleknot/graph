@@ -1,0 +1,6 @@
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="question-answering.html#C_QA_RETRIEVE" target="_top" title="C_QA_RETRIEVE" alt="" coords="9,304,157,392"/>
+<area shape="rect" id="node2" href="question-answering.html#C_QA_GATE" target="_top" title="C_QA_GATE" alt="" coords="5,211,161,280"/>
+<area shape="rect" id="node3" href="question-answering.html#C_QA_AGENT" target="_top" title="C_QA_AGENT" alt="" coords="8,117,158,186"/>
+<area shape="rect" id="node4" href="question-answering.html#C_QA_SYNTH" target="_top" title="C_QA_SYNTH" alt="" coords="19,5,147,93"/>
+</map>

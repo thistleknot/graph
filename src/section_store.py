@@ -154,7 +154,14 @@ def ensure_schema(conn) -> None:
         if not vector_exists:
             conn.execute("""CREATE TABLE sect_embedding (
                 record_id bigint PRIMARY KEY REFERENCES sect_node(record_id) ON DELETE CASCADE,
-                emb vector(%d) NOT NULL, emb_b vector(%d))""" % (DIM, DIM))
+                emb vector NOT NULL, emb_b vector)""")
+        for tbl, col in (("sect_community", "emb"), ("sect_embedding", "emb"), ("sect_embedding", "emb_b")):
+            tmod = conn.execute(
+                "SELECT atttypmod FROM pg_attribute WHERE attrelid=%s::regclass AND attname=%s AND NOT attisdropped",
+                (tbl, col),
+            ).fetchone()
+            if tmod and tmod[0] != -1:
+                conn.execute(f"ALTER TABLE {tbl} ALTER COLUMN {col} TYPE vector")
         cols = {row[0] for row in conn.execute(
             "SELECT attname FROM pg_attribute WHERE attrelid='sect_embedding'::regclass AND attnum > 0 AND NOT attisdropped"
         ).fetchall()}
@@ -237,7 +244,8 @@ def _persist(conn, tag, recs, X, lab, XY, frac, fused, comm, S, params) -> int:
     import section_corpus as sc
     ensure_schema(conn)
     N = len(recs)
-    assert X.shape == (N, DIM) and lab.shape == (N,) and XY.shape == (N, 2) and frac.shape == (N,), (X.shape, lab.shape, XY.shape, frac.shape)
+    dim = int(X.shape[1])
+    assert X.ndim == 2 and X.shape[0] == N and dim > 0 and lab.shape == (N,) and XY.shape == (N, 2) and frac.shape == (N,), (X.shape, lab.shape, XY.shape, frac.shape)
     names = fused["names"]
     assert names == ["dense", "sparse"], names
     build = conn.execute("INSERT INTO sect_build (tag, live, n_nodes, n_edges, n_communities, params) VALUES (%s, false, %s, %s, %s, %s) RETURNING build_id",
@@ -246,7 +254,7 @@ def _persist(conn, tag, recs, X, lab, XY, frac, fused, comm, S, params) -> int:
         cur.execute("DROP TABLE IF EXISTS pg_temp.sect_stage")
         cur.execute("DROP TABLE IF EXISTS pg_temp.sect_vector_stage")
         cur.execute("CREATE TEMP TABLE sect_stage (ord int, body text) ON COMMIT DROP")
-        cur.execute("CREATE TEMP TABLE sect_vector_stage (ord int PRIMARY KEY, emb vector(%d) NOT NULL) ON COMMIT DROP" % DIM)
+        cur.execute("CREATE TEMP TABLE sect_vector_stage (ord int PRIMARY KEY, emb vector(%d) NOT NULL) ON COMMIT DROP" % dim)
         with cur.copy("COPY sect_node (build_id, ord, doc_id, section_idx, section_title, community, x, y, genre_frac, text) FROM STDIN") as cp:
             for o, r in enumerate(recs):
                 cp.write_row((build, o, r["doc_id"], r["section_idx"], r["section_title"], int(lab[o]), float(XY[o, 0]), float(XY[o, 1]), float(frac[o]), r["text"]))
@@ -781,7 +789,7 @@ def main() -> None:
         nm, ne = persist_mentions(conn, build, [(inv.surface[i], int(inv.n[i])) for i in range(len(inv.surface))], rows)
         log("build %d: %d mentions of %d entities in %d sections (%.0fs)" % (build, nm, ne, len({o for o, _, _ in rows}), time.time() - t0))
         return
-    E = np.load(smap.DENSE_NPY)
+    E = np.load(os.environ.get("SECTION_DENSE_NPY", smap.DENSE_NPY))
     X, mu = se.center(E)
     if args.genre_vectors:
         paper = np.unique([r["doc_id"] for r in recs], return_inverse=True)[1]
@@ -809,15 +817,27 @@ def main() -> None:
     size = np.bincount(lab)
     summ = {d["community"]: d for d in json.load(open(".tmp/sections_%s_summaries.json" % tag, encoding="utf-8"))}
     terms = {int(c): normalize_dunning_terms(v) for c, v in json.load(open(".tmp/sections_%s_dunning_terms.json" % tag, encoding="utf-8")).items()}
-    from model2vec import StaticModel
-    model = StaticModel.from_pretrained(os.path.expanduser("~/models/m2v-jina-v5-nano-256"))
     texts = ["%s. %s" % (summ[c]["title"], summ[c]["summary"]) if c in summ and summ[c].get("status") == "draft" else "" for c in range(len(size))]
-    S, _ = se.center(se.pool(model, texts), mu)
+    dim = int(X.shape[1])
+    if dim == 192:
+        import embed_chunks as ec
+        raw_s = np.zeros((len(size), dim), dtype=np.float32)
+        nonempty = [i for i, t in enumerate(texts) if t]
+        for pos in range(0, len(nonempty), 16):
+            batch_ids = nonempty[pos:pos + 16]
+            raw_s[batch_ids] = ec.ollama_embed_batch([texts[i] for i in batch_ids])
+        S, _ = se.center(raw_s, mu)
+        model_name = ec.MODEL
+    else:
+        from model2vec import StaticModel
+        model = StaticModel.from_pretrained(os.path.expanduser("~/models/m2v-jina-v5-nano-256"))
+        S, _ = se.center(se.pool(model, texts), mu)
+        model_name = "m2v-jina-v5-nano-256"
     S[[not t for t in texts]] = 0.0
     comm = {c: {"size": int(size[c]), "genre_score": float(score[c]), "genre_flag": bool(flag[c]), "title": summ.get(c, {}).get("title"),
                 "summary": summ.get(c, {}).get("summary"), "status": summ.get(c, {}).get("status"), "terms": terms.get(c, [])} for c in range(len(size))}
-    params = {"mu": [float(x) for x in mu], "dim": DIM, "genre_threshold": sgn.GENRE_THRESHOLD, "genre_min_size": sgn.GENRE_MIN_SIZE, "k_sigma": smap.K_SIGMA,
-              "resolution": float(z["chosen"]), "seed_ari": float(z["cons_ari"]), "source_state": ".tmp/sections_%s_map_state.npz" % tag, "model": "m2v-jina-v5-nano-256"}
+    params = {"mu": [float(x) for x in mu], "dim": dim, "genre_threshold": sgn.GENRE_THRESHOLD, "genre_min_size": sgn.GENRE_MIN_SIZE, "k_sigma": smap.K_SIGMA,
+              "resolution": float(z["chosen"]), "seed_ari": float(z["cons_ari"]), "source_state": ".tmp/sections_%s_map_state.npz" % tag, "model": model_name}
     conn = ss.connect()
     build = persist(conn, tag, recs, X, lab, XY, frac, fused, comm, S, params)
     log("persisted build %d: %d sections, %d edges, %d communities (%.0fs)" % (build, N, len(fused["i"]), len(comm), time.time() - t0))

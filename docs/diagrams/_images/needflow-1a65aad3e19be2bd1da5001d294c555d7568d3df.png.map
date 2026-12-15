@@ -1,0 +1,8 @@
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="global-aggregate.html#C_GA_COUNTS" target="_top" title="C_GA_COUNTS" alt="" coords="7,211,145,298"/>
+<area shape="rect" id="node2" href="global-aggregate.html#C_GA_STORE" target="_top" title="C_GA_STORE" alt="" coords="312,211,453,298"/>
+<area shape="rect" id="node3" href="global-aggregate.html#C_GA_JOBS" target="_top" title="C_GA_JOBS" alt="" coords="313,117,452,186"/>
+<area shape="rect" id="node4" href="global-aggregate.html#C_GA_JOBFILE" target="_top" title="C_GA_JOBFILE" alt="" coords="613,67,748,136"/>
+<area shape="rect" id="node5" href="global-aggregate.html#C_GA_CLASSIFIER" target="_top" title="C_GA_CLASSIFIER" alt="" coords="304,5,461,93"/>
+<area shape="rect" id="node6" href="global-aggregate.html#C_GA_API" target="_top" title="C_GA_API" alt="" coords="5,117,147,186"/>
+</map>

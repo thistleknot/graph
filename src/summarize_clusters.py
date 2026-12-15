@@ -194,14 +194,29 @@ def parse(content: str) -> tuple[str, str]:
     return title.strip(), re.sub(r"\s+", " ", summary).strip()
 
 
-def _request(path: str, body: dict | None = None, *, timeout: float = 300, deadline: float | None = None) -> dict:
-    """Read an OpenRouter response without letting keepalives bypass the caller's budget.
+def _ollama_v1_base() -> str:
+    """Return the local Ollama OpenAI-compatible v1 base URL."""
+    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").strip().rstrip("/")
+    if not host.startswith(("http://", "https://")):
+        host = "http://" + host
+    host = host.replace("://0.0.0.0", "://127.0.0.1", 1)
+    return host if host.endswith("/v1") else host + "/v1"
+
+
+def _is_local_base(base: str) -> bool:
+    return base.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]", "http://0.0.0.0"))
+
+
+def _request(path: str, body: dict | None = None, *, timeout: float = 300, deadline: float | None = None,
+             api_base: str | None = None) -> dict:
+    """Read an OpenRouter (or local OpenAI-compatible) response without letting keepalives bypass the caller's budget.
 
     Args:
         path: API-relative route.
         body: Optional JSON request.
         timeout: Maximum socket wait in seconds.
         deadline: Optional absolute monotonic request deadline.
+        api_base: Optional base URL override (for example local Ollama `/v1`).
 
     Returns:
         The decoded JSON response, never a partial response.
@@ -210,6 +225,7 @@ def _request(path: str, body: dict | None = None, *, timeout: float = 300, deadl
         TimeoutError: The request budget expired before or during response reading.
         urllib.error.HTTPError: The upstream rejected the request.
     """
+    base = (api_base or os.environ.get("OPENROUTER_API_BASE") or API).strip().rstrip("/")
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -217,8 +233,12 @@ def _request(path: str, body: dict | None = None, *, timeout: float = 300, deadl
         timeout = min(timeout, remaining)
     headers = {"Content-Type": "application/json", "X-Title": "arxiv cluster summaries"}
     if body is not None:
-        headers["Authorization"] = "Bearer " + os.environ["OPENROUTER_API_KEY"]
-    req = urllib.request.Request(API + path, json.dumps(body).encode() if body is not None else None, headers)
+        key = os.environ.get("OPENROUTER_API_KEY", "")
+        if key or not _is_local_base(base):
+            headers["Authorization"] = "Bearer " + os.environ["OPENROUTER_API_KEY"]
+        else:
+            headers["Authorization"] = "Bearer ollama"
+    req = urllib.request.Request(base + path, json.dumps(body).encode() if body is not None else None, headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         if deadline is None:
             return json.load(r)
@@ -271,8 +291,17 @@ def chat(model: str, prompt: str, *, deadline: float | None = None, max_tokens: 
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": image_data_url(image_path)}},
         ]
-    body = {"model": model, "messages": [{"role": "user", "content": content}], "temperature": 0,
-            "max_tokens": max_tokens, "seed": SEED, "transforms": [], "reasoning": {"enabled": False}}
+    is_ollama = model.startswith("ollama/")
+    req_model = model.removeprefix("ollama/") if is_ollama else model
+    req_max_tokens = max(max_tokens, 2048) if is_ollama else max_tokens
+    body: dict = {"model": req_model, "messages": [{"role": "user", "content": content}], "temperature": 0,
+                  "max_tokens": req_max_tokens, "seed": SEED}
+    if is_ollama:
+        body["reasoning_effort"] = "none"
+    else:
+        body["transforms"] = []
+        body["reasoning"] = {"enabled": False}
+    extra_req = {"api_base": _ollama_v1_base()} if is_ollama else {}
     truncated_retry_used = False
     for attempt in range(RETRIES):
         started = time.monotonic()
@@ -280,8 +309,9 @@ def chat(model: str, prompt: str, *, deadline: float | None = None, max_tokens: 
         if remaining is not None and remaining <= 0:
             raise TimeoutError("graph request budget exhausted before OpenRouter call")
         try:
-            d = (_request("/chat/completions", body) if deadline is None else
-                 _request("/chat/completions", body, timeout=min(60.0, remaining), deadline=deadline))
+            cap = 180.0 if is_ollama else 60.0
+            d = (_request("/chat/completions", body, **extra_req) if deadline is None else
+                 _request("/chat/completions", body, timeout=min(cap, remaining), deadline=deadline, **extra_req))
             if "error" in d:
                 raise urllib.error.HTTPError(API, d["error"].get("code", 500), str(d["error"].get("message")), {}, None)
             ch, u = d["choices"][0], d.get("usage", {})

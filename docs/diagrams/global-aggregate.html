@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Global aggregate pipeline &#8212; ChunkGraph AGE Architecture  documentation</title>
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="_static/basic.css?v=686e5160" />
+    <link rel="stylesheet" type="text/css" href="_static/alabaster.css?v=27fed22d" />
+    <link rel="stylesheet" type="text/css" href="_static/graphviz.css?v=4ae1632d" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-data-viewer/jsonview.bundle.css?v=f6ef2277" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/libs/html/datatables.min.css?v=4b4fd840" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/needstable.css?v=5e1b6797" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_core.css?v=f5b60a78" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_links.css?v=2150a916" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_style.css?v=92936fa5" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_toggle.css?v=5c6620df" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/modern.css?v=803738c0" />
+    <script src="_static/jquery.js?v=5d32c60e"></script>
+    <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+    <script src="_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="_static/doctools.js?v=9bcbadda"></script>
+    <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/sphinx-data-viewer/jsonview.bundle.js?v=18cd53c5"></script>
+    <script src="_static/sphinx-data-viewer/jsonview_loader.js?v=f7ff7e7d"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables.min.js?v=8a4aee21"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables_loader.js?v=a2cae175"></script>
+    <script src="_static/sphinx-needs/libs/html/sphinx_needs_collapse.js?v=dca66431"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Markdown to AGE Retrieval" href="age-architecture.html" />
+    <link rel="prev" title="Question answering pipeline" href="question-answering.html" />
+   
+  <link rel="stylesheet" href="_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <section id="global-aggregate-pipeline">
+<h1>Global aggregate pipeline<a class="headerlink" href="#global-aggregate-pipeline" title="Link to this heading">¶</a></h1>
+<section id="scope">
+<h2>Scope<a class="headerlink" href="#scope" title="Link to this heading">¶</a></h2>
+<p>Corpus-wide counting questions are answered from a complete term-count index,
+built once per pinned section build, and from durable jobs that classify a
+sample of papers with a language model. A job’s plan is fixed when it is created,
+each provider call is recorded before and after it runs, and a completed call is
+never repeated. Interrupted jobs are reported incomplete and are resumed only
+for calls that did not complete. The sources are <code class="docutils literal notranslate"><span class="pre">src/global_aggregate.py</span></code>
+and <code class="docutils literal notranslate"><span class="pre">src/aggregate_jobs.py</span></code>.</p>
+</section>
+<section id="sphinx-needs-components-and-workflow">
+<h2>Sphinx-Needs components and workflow<a class="headerlink" href="#sphinx-needs-components-and-workflow" title="Link to this heading">¶</a></h2>
+<div class="need_container docutils container" id="SNCB-4a8d0138">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GA_COUNTS">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Term-count builder</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GA_COUNTS" title="C_GA_COUNTS">C_GA_COUNTS</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">persists: <span class="persists"><span><a class="reference internal" href="#C_GA_STORE" title="C_GA_COUNTS">C_GA_STORE</a></span></span></div>
+<div class="line">reads: <span class="reads"><span><a class="reference internal" href="age-architecture.html#C_SECTION_DB" title="C_GA_COUNTS">C_SECTION_DB</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Groups the sections of the pinned build into papers, assigns each paper to its
+main community, and counts each term once per paper in each community.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-e94a2975">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GA_STORE">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Global count store</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GA_STORE" title="C_GA_STORE">C_GA_STORE</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">is persisted by: <span class="persists"><span><a class="reference internal" href="#C_GA_COUNTS" title="C_GA_STORE">C_GA_COUNTS</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Holds the paper assignments, community sizes, term counts and routing
+signatures of one complete index. The index is marked complete last.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-5fcbcce8">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GA_JOBS">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Job executor</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GA_JOBS" title="C_GA_JOBS">C_GA_JOBS</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">persists: <span class="persists"><span><a class="reference internal" href="#C_GA_JOBFILE" title="C_GA_JOBS">C_GA_JOBFILE</a></span></span></div>
+<div class="line">receives request from: <span class="requests"><span><a class="reference internal" href="#C_GA_API" title="C_GA_JOBS">C_GA_API</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Runs accepted jobs within a bounded number of concurrent jobs and records each
+provider call before it is made and its reply when it arrives.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-671d9380">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GA_JOBFILE">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Job file</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GA_JOBFILE" title="C_GA_JOBFILE">C_GA_JOBFILE</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">is persisted by: <span class="persists"><span><a class="reference internal" href="#C_GA_CLASSIFIER" title="C_GA_JOBFILE">C_GA_CLASSIFIER</a>, <a class="reference internal" href="#C_GA_JOBS" title="C_GA_JOBFILE">C_GA_JOBS</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Local file holding each job’s fixed plan, its progress, its result and the
+record of each provider call.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-de444714">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GA_CLASSIFIER">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Paper classifier</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GA_CLASSIFIER" title="C_GA_CLASSIFIER">C_GA_CLASSIFIER</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">persists: <span class="persists"><span><a class="reference internal" href="#C_GA_JOBFILE" title="C_GA_CLASSIFIER">C_GA_JOBFILE</a></span></span></div>
+<div class="line">calls for synthesis: <span class="calls_model"><span><a class="reference internal" href="age-architecture.html#C_MODEL" title="C_GA_CLASSIFIER">C_MODEL</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Asks the model whether each sampled paper answers yes, no or unsure, and counts
+only replies in that form.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="need_container docutils container" id="SNCB-d835b668">
+<table class="need needs_grid_simple needs_layout_clean needs_style_none needs_type_comp docutils align-default" id="C_GA_API">
+<tbody>
+<tr class="need head row-odd"><td class="need head"><div class="needs_head line-block">
+<div class="line"><span><span class="needs_type_name"><span class="needs_data">Component</span></span>: </span><strong><span><span class="needs_title"><span class="needs_data">Job interface</span></span></span></strong><span> <span class="needs-id"><a class="reference internal" href="#C_GA_API" title="C_GA_API">C_GA_API</a></span>  <span class="needs needs_collapse" id="target__show__meta"><span class="needs collapsed"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-down-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="8 12 12 16 16 12"></polyline><line x1="12" y1="8" x2="12" y2="16"></line></svg></span><span class="needs visible collapse_is_hidden"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-arrow-right-circle"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg></span></span> </span></div>
+</div>
+</td>
+</tr>
+<tr class="need meta row-even"><td class="need meta"><div class="needs_meta line-block">
+<div class="line"><span><span></span></span></div>
+<div class="line"><span><div class="line">requests: <span class="requests"><span><a class="reference internal" href="#C_GA_JOBS" title="C_GA_API">C_GA_JOBS</a></span></span></div>
+</span></div>
+</div>
+</td>
+</tr>
+<tr class="need content row-odd"><td class="need content" colspan="1"><p>Submits a job, reports its state, and resumes an interrupted job when the
+chat filter polls it.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="job-handoffs">
+<h2>Job handoffs<a class="headerlink" href="#job-handoffs" title="Link to this heading">¶</a></h2>
+<figure class="align-center" id="needflow-global-aggregate-0">
+<div class="graphviz"><img src="_images/needflow-1a65aad3e19be2bd1da5001d294c555d7568d3df.png" alt="Global aggregate pipeline from the term-count builder through the count store, job interface, job executor, job file and paper classifier calling the model" usemap="#needflow" class="graphviz" /></div>
+<map id="needflow" name="needflow">
+<area shape="rect" id="node1" href="global-aggregate.html#C_GA_COUNTS" target="_top" title="C_GA_COUNTS" alt="" coords="7,211,145,298"/>
+<area shape="rect" id="node2" href="global-aggregate.html#C_GA_STORE" target="_top" title="C_GA_STORE" alt="" coords="312,211,453,298"/>
+<area shape="rect" id="node3" href="global-aggregate.html#C_GA_JOBS" target="_top" title="C_GA_JOBS" alt="" coords="313,117,452,186"/>
+<area shape="rect" id="node4" href="global-aggregate.html#C_GA_JOBFILE" target="_top" title="C_GA_JOBFILE" alt="" coords="613,67,748,136"/>
+<area shape="rect" id="node5" href="global-aggregate.html#C_GA_CLASSIFIER" target="_top" title="C_GA_CLASSIFIER" alt="" coords="304,5,461,93"/>
+<area shape="rect" id="node6" href="global-aggregate.html#C_GA_API" target="_top" title="C_GA_API" alt="" coords="5,117,147,186"/>
+</map><figcaption>
+<p><span class="caption-text">Global aggregate handoffs</span><a class="headerlink" href="#needflow-global-aggregate-0" title="Link to this image">¶</a></p>
+</figcaption>
+</figure>
+</section>
+</section>
+
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h1 class="logo"><a href="index.html">ChunkGraph AGE Architecture</a></h1>
+
+
+
+
+
+
+
+
+
+<search id="searchbox" style="display: none" role="search">
+    <div class="searchformwrapper">
+    <form class="search" action="search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Search"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script><h3>Navigation</h3>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="requirements.html">Requirements</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uml-class-view.html">UML class view of the entity model</a></li>
+<li class="toctree-l1"><a class="reference internal" href="chunk-graph.html">Chunk graph build</a></li>
+<li class="toctree-l1"><a class="reference internal" href="section-map-enrichment.html">Section map enrichment and review</a></li>
+<li class="toctree-l1"><a class="reference internal" href="lexical-index.html">Lexical index and corpus updates</a></li>
+<li class="toctree-l1"><a class="reference internal" href="question-answering.html">Question answering pipeline</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Global aggregate pipeline</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#scope">Scope</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#sphinx-needs-components-and-workflow">Sphinx-Needs components and workflow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#job-handoffs">Job handoffs</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="age-architecture.html">Markdown to AGE Retrieval</a></li>
+</ul>
+
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="index.html">Documentation overview</a><ul>
+      <li>Previous: <a href="question-answering.html" title="previous chapter">Question answering pipeline</a></li>
+      <li>Next: <a href="age-architecture.html" title="next chapter">Markdown to AGE Retrieval</a></li>
+  </ul></li>
+</ul>
+</div>
+
+
+
+
+
+
+
+
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 8.1.3</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+      |
+      <a href="_sources/global-aggregate.rst.txt"
+          rel="nofollow">Page source</a>
+    </div>
+
+    
+
+    
+  </body>
+</html>

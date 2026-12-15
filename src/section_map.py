@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import sys
 import time
 
@@ -59,10 +60,26 @@ def self_first(knn_idx: np.ndarray, knn_sim: np.ndarray) -> tuple[np.ndarray, np
     return idx, dist
 
 
+def hash_matrix(hasher, X) -> None:
+    """Update `hasher` deterministically for either a dense ndarray or a SciPy sparse matrix."""
+    if sp.issparse(X):
+        C = X.tocsr()
+        C.sort_indices()
+        hasher.update(f"csr:{C.shape}:{C.dtype}".encode("utf-8"))
+        hasher.update(np.ascontiguousarray(C.indptr).view(np.uint8))
+        hasher.update(np.ascontiguousarray(C.indices).view(np.uint8))
+        hasher.update(np.ascontiguousarray(C.data).view(np.uint8))
+    else:
+        A = np.ascontiguousarray(X)
+        hasher.update(f"dense:{A.shape}:{A.dtype}".encode("utf-8"))
+        hasher.update(A.view(np.uint8))
+
+
 def edges_for(name: str, X, path: str, topk: int = TOPK, group=None) -> tuple[sg.Cut, dict]:
     """Reuse cached edges only when ordered vectors, group assignments, and edge settings match."""
     t0 = time.time()
-    cache_hash = hashlib.sha256(np.ascontiguousarray(X).view(np.uint8))
+    cache_hash = hashlib.sha256()
+    hash_matrix(cache_hash, X)
     if group is not None:
         cache_hash.update(np.ascontiguousarray(group).view(np.uint8))
     cache_hash.update(f"{name}:{topk}:{K_SIGMA}".encode("utf-8"))
@@ -159,22 +176,29 @@ def run_names(genre_k: int = 0) -> tuple[dict, dict, str]:
     return edges, out, T + "sections_%s_map_state.npz" % tag
 
 
-def parse_run_args(argv: list[str]) -> int:
-    """Guarantee: the genre k named by a `genre=K` argument (0 when none); anything else is an error."""
-    bad = [a for a in argv if not a.startswith("genre=")]
-    assert not bad and len(argv) <= 1, "usage: section_map.py [genre=K]; got %s" % argv
-    return int(argv[0].split("=", 1)[1]) if argv else 0
+def parse_run_args(argv: list[str]) -> tuple[int, str]:
+    """Parse optional `genre=K` and `dense=<path>` CLI arguments."""
+    genre_k = 0
+    dense_npy = os.environ.get("SECTION_DENSE_NPY", DENSE_NPY)
+    for arg in argv:
+        if re.fullmatch(r"genre=(?:0|[1-9]\d*)", arg):
+            genre_k = int(arg.split("=", 1)[1])
+        elif arg.startswith("dense=") and len(arg) > 6:
+            dense_npy = arg.split("=", 1)[1]
+        else:
+            raise AssertionError("usage: section_map.py [genre=K] [dense=PATH]; got %s" % argv)
+    return genre_k, dense_npy
 
 
 def main(argv: list[str] | None = None) -> None:
-    genre_k = parse_run_args(sys.argv[1:] if argv is None else argv)
+    genre_k, dense_npy = parse_run_args(sys.argv[1:] if argv is None else argv)
     edges_paths, out_paths, state_path = run_names(genre_k)
     for k, v in out_paths.items():                             # the chunk map's writers now write the section map's files
         setattr(m, k, v)
     m.UNIT = "sections"
     recs = sc.load()
     N = len(recs)
-    Xd, mu = se.center(np.load(DENSE_NPY))
+    Xd, mu = se.center(np.load(dense_npy))
     Z = sp.load_npz(SPARSE_NPZ).tocsr()
     assert Xd.shape[0] == N == Z.shape[0], (Xd.shape, N, Z.shape)
     log("%d sections | dense %s | sparse %s nnz/row %.0f | genre axes removed: %d" % (N, Xd.shape, Z.shape, Z.nnz / N, genre_k))

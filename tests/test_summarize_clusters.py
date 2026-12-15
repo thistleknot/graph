@@ -53,6 +53,37 @@ def test_task_client_rejects_unusable_model_output(monkeypatch, content, finish,
     assert len(calls) == 1 and calls[0]["reasoning"] == {"enabled": False}
 
 
+def test_task_client_routes_ollama_models_locally_without_openrouter_key(monkeypatch):
+    import json
+    seen = {}
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "LOCAL OK"}, "finish_reason": "stop"}], "usage": {}}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        seen["auth"] = req.get_header("Authorization")
+        seen["body"] = json.loads(req.data.decode())
+        resp = FakeResp()
+        return resp
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+    monkeypatch.setattr(sc.urllib.request, "urlopen", fake_urlopen)
+    out = sc.chat("ollama/qwen4-9b-128k:latest", "prompt")
+    assert out["content"] == "LOCAL OK"
+    assert seen["url"] == "http://127.0.0.1:11434/v1/chat/completions"
+    assert seen["auth"] == "Bearer ollama"
+    assert seen["body"]["model"] == "qwen4-9b-128k:latest"
+    assert seen["body"]["reasoning_effort"] == "none"
+    assert "transforms" not in seen["body"] and "reasoning" not in seen["body"]
+
+
 @pytest.mark.parametrize("remaining,expected_timeout", [(-1.0, None), (0.25, 0.25), (200.0, 60.0)])
 def test_task_client_uses_remaining_request_budget(monkeypatch, remaining, expected_timeout):
     """S6. Guarantee: expired budgets make no call; live budgets cap network waits."""

@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>UML class view of the entity model &#8212; ChunkGraph AGE Architecture  documentation</title>
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="_static/basic.css?v=686e5160" />
+    <link rel="stylesheet" type="text/css" href="_static/alabaster.css?v=27fed22d" />
+    <link rel="stylesheet" type="text/css" href="_static/graphviz.css?v=4ae1632d" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-data-viewer/jsonview.bundle.css?v=f6ef2277" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/libs/html/datatables.min.css?v=4b4fd840" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/needstable.css?v=5e1b6797" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_core.css?v=f5b60a78" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_links.css?v=2150a916" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_style.css?v=92936fa5" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/common_css/need_toggle.css?v=5c6620df" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-needs/modern.css?v=803738c0" />
+    <script src="_static/jquery.js?v=5d32c60e"></script>
+    <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+    <script src="_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="_static/doctools.js?v=9bcbadda"></script>
+    <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/sphinx-data-viewer/jsonview.bundle.js?v=18cd53c5"></script>
+    <script src="_static/sphinx-data-viewer/jsonview_loader.js?v=f7ff7e7d"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables.min.js?v=8a4aee21"></script>
+    <script src="_static/sphinx-needs/libs/html/datatables_loader.js?v=a2cae175"></script>
+    <script src="_static/sphinx-needs/libs/html/sphinx_needs_collapse.js?v=dca66431"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Chunk graph build" href="chunk-graph.html" />
+    <link rel="prev" title="Requirements" href="requirements.html" />
+   
+  <link rel="stylesheet" href="_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <section id="uml-class-view-of-the-entity-model">
+<h1>UML class view of the entity model<a class="headerlink" href="#uml-class-view-of-the-entity-model" title="Link to this heading">¶</a></h1>
+<p>Class diagrams generated from <code class="docutils literal notranslate"><span class="pre">docs/entity_model/*.md</span></code> by
+<code class="docutils literal notranslate"><span class="pre">tools/entity_to_uml.py</span></code>. Primary and foreign keys are stereotyped. Each
+association is a foreign key from the entity model’s relationship diagram.</p>
+<p>This view documents the entity model. It does not yet inform it: the
+conceptual class model that the sw-design flow puts before the entity model
+has not been authored from the requirements.</p>
+<section id="chunk-graph">
+<h2>Chunk graph<a class="headerlink" href="#chunk-graph" title="Link to this heading">¶</a></h2>
+<h2 id="needuml-uml-class-view-0">Chunk graph classes<a class="headerlink" href="#chunk-graph" title="Link to this heading">¶</a></h2>
+<p class="plantuml">
+<object data="_images/plantuml-02ba0273d4d9803c94b16a40933089b79b76be94.svg" type="image/svg+xml" style="width:616px;height:797px;background:#FFFFFF;">
+<a href="_images/plantuml-02ba0273d4d9803c94b16a40933089b79b76be94.png"><img src="_images/plantuml-02ba0273d4d9803c94b16a40933089b79b76be94.png" alt="&#64;startuml
+
+
+class GRAPH_RUN {
+  run_id : String &lt;&lt;PK&gt;&gt;
+  label : String
+  ingested_at : DateTime
+  n_chunks : Integer
+  embed_dim : Integer
+  params : String
+  diagnostics : String
+  superseded_at : DateTime
+}
+class NODE {
+  run_id : String &lt;&lt;PK,FK&gt;&gt;
+  ord : Integer &lt;&lt;PK&gt;&gt;
+  doc_id : String
+  chunk_hash : String
+  body : String
+  attrs : String
+}
+class EDGE {
+  run_id : String &lt;&lt;PK,FK&gt;&gt;
+  src : Integer &lt;&lt;PK,FK&gt;&gt;
+  dst : Integer &lt;&lt;PK,FK&gt;&gt;
+  provenance : String
+  strength : Decimal
+  sim_sparse : Decimal
+  sim_dense : Decimal
+  src_doc : String
+  dst_doc : String
+  attrs : String
+  valid_from : DateTime
+  valid_to : DateTime
+  ingested_at : DateTime
+}
+class COMMUNITY {
+  run_id : String &lt;&lt;PK,FK&gt;&gt;
+  cid : Integer &lt;&lt;PK&gt;&gt;
+  members : String
+  size : Integer
+  keywords : String
+  medoid : Integer &lt;&lt;FK&gt;&gt;
+  medoid_text : String
+  attrs : String
+}
+class NODE_EMBEDDING {
+  run_id : String &lt;&lt;PK,FK&gt;&gt;
+  ord : Integer &lt;&lt;PK,FK&gt;&gt;
+  embedding : String
+}
+GRAPH_RUN &quot;1&quot; -- &quot;0..*&quot; NODE : holds
+GRAPH_RUN &quot;1&quot; -- &quot;0..*&quot; COMMUNITY : holds
+NODE &quot;1&quot; -- &quot;0..*&quot; EDGE : is the source of
+NODE &quot;1&quot; -- &quot;0..*&quot; EDGE : is the destination of
+NODE &quot;1&quot; -- &quot;0..*&quot; COMMUNITY : is the medoid of
+NODE &quot;1&quot; -- &quot;0..1&quot; NODE_EMBEDDING : has
+&#64;enduml
+" style="width: 615.0px; height: 796.0px"/></a>
+
+</object></p>
+</section>
+<section id="lexical-index">
+<h2>Lexical index<a class="headerlink" href="#lexical-index" title="Link to this heading">¶</a></h2>
+<h2 id="needuml-uml-class-view-1">Lexical index classes<a class="headerlink" href="#lexical-index" title="Link to this heading">¶</a></h2>
+<p class="plantuml">
+<object data="_images/plantuml-999e4cf74fc4e4f968b5361816eb1e3750fe09a1.svg" type="image/svg+xml" style="width:1586px;height:600px;background:#FFFFFF;">
+<a href="_images/plantuml-999e4cf74fc4e4f968b5361816eb1e3750fe09a1.png"><img src="_images/plantuml-999e4cf74fc4e4f968b5361816eb1e3750fe09a1.png" alt="&#64;startuml
+
+
+class LEX_BUILD {
+  build_id : Long &lt;&lt;PK&gt;&gt;
+  label : String
+  created : DateTime
+  live : Boolean
+  ready : Boolean
+  n_chunks : Integer
+  params : String
+}
+class LEX_VOCAB {
+  label : String &lt;&lt;PK&gt;&gt;
+  col : Integer &lt;&lt;PK&gt;&gt;
+  piece : String
+  idf : Decimal
+}
+class LEX_CHUNK_META {
+  label : String &lt;&lt;PK&gt;&gt;
+  build_id : Long &lt;&lt;PK&gt;&gt;
+  ord : Integer &lt;&lt;PK&gt;&gt;
+  record_id : Long
+  doc_id : String
+  section_idx : Integer
+  chunk_idx : Integer
+  section_title : String
+  is_reference : Boolean
+  nnz : Integer
+  truncated : Boolean
+  text : String
+}
+class ARXIV_SECT_BPE {
+  ord : Integer &lt;&lt;PK&gt;&gt;
+  doc_id : String
+  source : String
+  nnz : Integer
+  truncated : Boolean
+  vec : String
+}
+class LEX_BUILD_VOCAB {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  col : Integer &lt;&lt;PK&gt;&gt;
+  piece : String
+  idf : Decimal
+}
+class LEX_COMMUNITY {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  cid : Integer &lt;&lt;PK&gt;&gt;
+  size : Integer
+  centroid : String
+}
+class LEX_ASSIGN {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  ord : Integer &lt;&lt;PK&gt;&gt;
+  cid : Integer
+  how : String
+  x : Decimal
+  y : Decimal
+}
+class LEX_EXEMPLAR {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  cid : Integer &lt;&lt;PK&gt;&gt;
+  rank : Integer &lt;&lt;PK&gt;&gt;
+  role : String
+  z : Decimal
+  ord : Integer
+}
+class LEX_SUMMARY {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  cid : Integer &lt;&lt;PK&gt;&gt;
+  status : String
+  title : String
+  summary : String
+  model : String
+  provider : String
+  prompt_tokens : Integer
+  completion_tokens : Integer
+  cost : Decimal
+  chunk_keys : String
+}
+class LEX_ENTITY {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  ent_id : Integer &lt;&lt;PK&gt;&gt;
+  fold : String
+  surface : String
+  n : Integer
+  score : Decimal
+  df_papers : Integer
+  df_chunks : Integer
+  tf : Integer
+  canonical : Integer
+}
+class LEX_MENTION {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  ord : Integer &lt;&lt;PK&gt;&gt;
+  ent_id : Integer &lt;&lt;PK&gt;&gt;
+  cnt : Integer
+}
+LEX_BUILD &quot;1&quot; -- &quot;0..*&quot; LEX_BUILD_VOCAB : has
+LEX_BUILD &quot;1&quot; -- &quot;0..*&quot; LEX_COMMUNITY : has
+LEX_BUILD &quot;1&quot; -- &quot;0..*&quot; LEX_ASSIGN : places
+LEX_BUILD &quot;1&quot; -- &quot;0..*&quot; LEX_EXEMPLAR : has
+LEX_BUILD &quot;1&quot; -- &quot;0..*&quot; LEX_SUMMARY : has
+LEX_BUILD &quot;1&quot; -- &quot;0..*&quot; LEX_ENTITY : has
+LEX_BUILD &quot;1&quot; -- &quot;0..*&quot; LEX_MENTION : has
+&#64;enduml
+" style="width: 1585.0px; height: 599.0px"/></a>
+
+</object></p>
+</section>
+<section id="section-map">
+<h2>Section map<a class="headerlink" href="#section-map" title="Link to this heading">¶</a></h2>
+<h2 id="needuml-uml-class-view-2">Section map classes<a class="headerlink" href="#section-map" title="Link to this heading">¶</a></h2>
+<p class="plantuml">
+<object data="_images/plantuml-3056382624ceac416de0f56e5a11fe029a9b5185.svg" type="image/svg+xml" style="width:1191px;height:726px;background:#FFFFFF;">
+<a href="_images/plantuml-3056382624ceac416de0f56e5a11fe029a9b5185.png"><img src="_images/plantuml-3056382624ceac416de0f56e5a11fe029a9b5185.png" alt="&#64;startuml
+
+
+class SECT_BUILD {
+  build_id : Long &lt;&lt;PK&gt;&gt;
+  tag : String
+  created_at : DateTime
+  live : Boolean
+  n_nodes : Integer
+  n_edges : Integer
+  n_communities : Integer
+  params : String
+}
+class SECT_NODE {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  ord : Integer &lt;&lt;PK&gt;&gt;
+  record_id : Long
+  doc_id : String
+  section_idx : Integer
+  section_title : String
+  community : Integer
+  x : Decimal
+  y : Decimal
+  genre_frac : Decimal
+  text : String
+  tsv : String
+}
+class SECT_EMBEDDING {
+  record_id : Long &lt;&lt;PK,FK&gt;&gt;
+  emb : String
+  emb_b : String
+}
+class SECT_EDGE {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  a : Integer &lt;&lt;PK&gt;&gt;
+  b : Integer &lt;&lt;PK&gt;&gt;
+  weight : Decimal
+  dense_sim : Decimal
+  dense_z : Decimal
+  sparse_sim : Decimal
+  sparse_z : Decimal
+  sig : Integer
+  backbone : Integer
+}
+class SECT_COMMUNITY {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  cid : Integer &lt;&lt;PK&gt;&gt;
+  size : Integer
+  genre_score : Decimal
+  genre_flag : Boolean
+  title : String
+  summary : String
+  status : String
+  terms : String
+  emb : String
+  entities : String
+}
+class SECT_ENTITY {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  ent_id : Integer &lt;&lt;PK&gt;&gt;
+  surface : String
+  n : Integer
+  df : Integer
+}
+class SECT_MENTION {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  ord : Integer &lt;&lt;PK&gt;&gt;
+  ent_id : Integer &lt;&lt;PK&gt;&gt;
+  cnt : Integer
+}
+class SECT_ENTITY_EDGE {
+  build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  a : Integer &lt;&lt;PK&gt;&gt;
+  b : Integer &lt;&lt;PK&gt;&gt;
+  kind : String &lt;&lt;PK&gt;&gt;
+  n_shared : Integer
+  npmi : Decimal
+}
+class SECT_SERVING_RELEASE {
+  tag : String &lt;&lt;PK&gt;&gt;
+  graph_build_id : Long
+  bm25_label : String
+  bm25_build_id : Long
+  published_at : DateTime
+}
+class PAPER_TITLE {
+  arxiv_id : String &lt;&lt;PK&gt;&gt;
+  title : String
+  thesis : String
+  source : String
+  loaded_at : DateTime
+}
+SECT_BUILD &quot;1&quot; -- &quot;0..*&quot; SECT_NODE : holds
+SECT_BUILD &quot;1&quot; -- &quot;0..*&quot; SECT_EDGE : holds
+SECT_BUILD &quot;1&quot; -- &quot;0..*&quot; SECT_COMMUNITY : holds
+SECT_BUILD &quot;1&quot; -- &quot;0..*&quot; SECT_ENTITY : holds
+SECT_BUILD &quot;1&quot; -- &quot;0..*&quot; SECT_MENTION : holds
+SECT_BUILD &quot;1&quot; -- &quot;0..*&quot; SECT_ENTITY_EDGE : holds
+SECT_NODE &quot;1&quot; -- &quot;0..1&quot; SECT_EMBEDDING : has
+&#64;enduml
+" style="width: 1190.0px; height: 725.0px"/></a>
+
+</object></p>
+</section>
+<section id="global-aggregate">
+<h2>Global aggregate<a class="headerlink" href="#global-aggregate" title="Link to this heading">¶</a></h2>
+<h2 id="needuml-uml-class-view-3">Global aggregate classes<a class="headerlink" href="#global-aggregate" title="Link to this heading">¶</a></h2>
+<p class="plantuml">
+<object data="_images/plantuml-49ec809c9e526a6ce13ff1133fab57b2b8398411.svg" type="image/svg+xml" style="width:1155px;height:460px;background:#FFFFFF;">
+<a href="_images/plantuml-49ec809c9e526a6ce13ff1133fab57b2b8398411.png"><img src="_images/plantuml-49ec809c9e526a6ce13ff1133fab57b2b8398411.png" alt="&#64;startuml
+
+
+class GLOBAL_QA_BUILD {
+  qa_build_id : Long &lt;&lt;PK&gt;&gt;
+  source_build_id : Long
+  tokenizer_version : String
+  signature_top_k : Integer
+  n_docs : Integer
+  complete : Boolean
+  created_at : DateTime
+}
+class GLOBAL_QA_DOC {
+  qa_build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  paper_id : String &lt;&lt;PK&gt;&gt;
+  community_id : Integer
+  text_sha256 : String
+}
+class GLOBAL_QA_COMMUNITY {
+  qa_build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  community_id : Integer &lt;&lt;PK&gt;&gt;
+  n_docs : Integer
+}
+class GLOBAL_QA_TERM_DF {
+  qa_build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  community_id : Integer &lt;&lt;PK&gt;&gt;
+  term : String &lt;&lt;PK&gt;&gt;
+  df : Integer
+}
+class GLOBAL_QA_SIGNATURE {
+  qa_build_id : Long &lt;&lt;PK,FK&gt;&gt;
+  community_id : Integer &lt;&lt;PK&gt;&gt;
+  term : String &lt;&lt;PK&gt;&gt;
+  keyness : Decimal
+  df : Integer
+}
+class AGGREGATE_JOB {
+  job_id : String &lt;&lt;PK&gt;&gt;
+  status : String
+  manifest_json : String
+  progress_json : String
+  result_json : String
+  error : String
+  created_at : DateTime
+  updated_at : DateTime
+}
+class AGGREGATE_JOB_CALL {
+  job_id : String &lt;&lt;PK,FK&gt;&gt;
+  call_key : String &lt;&lt;PK&gt;&gt;
+  status : String
+  response_json : String
+  error : String
+  started_at : DateTime
+  completed_at : DateTime
+}
+GLOBAL_QA_BUILD &quot;1&quot; -- &quot;0..*&quot; GLOBAL_QA_DOC : has
+GLOBAL_QA_BUILD &quot;1&quot; -- &quot;0..*&quot; GLOBAL_QA_COMMUNITY : has
+GLOBAL_QA_BUILD &quot;1&quot; -- &quot;0..*&quot; GLOBAL_QA_TERM_DF : has
+GLOBAL_QA_BUILD &quot;1&quot; -- &quot;0..*&quot; GLOBAL_QA_SIGNATURE : has
+AGGREGATE_JOB &quot;1&quot; -- &quot;0..*&quot; AGGREGATE_JOB_CALL : makes
+&#64;enduml
+" style="width: 1154.0px; height: 459.0px"/></a>
+
+</object></p>
+</section>
+</section>
+
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h1 class="logo"><a href="index.html">ChunkGraph AGE Architecture</a></h1>
+
+
+
+
+
+
+
+
+
+<search id="searchbox" style="display: none" role="search">
+    <div class="searchformwrapper">
+    <form class="search" action="search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Search"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script><h3>Navigation</h3>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="requirements.html">Requirements</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">UML class view of the entity model</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#chunk-graph">Chunk graph</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#lexical-index">Lexical index</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#section-map">Section map</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#global-aggregate">Global aggregate</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="chunk-graph.html">Chunk graph build</a></li>
+<li class="toctree-l1"><a class="reference internal" href="section-map-enrichment.html">Section map enrichment and review</a></li>
+<li class="toctree-l1"><a class="reference internal" href="lexical-index.html">Lexical index and corpus updates</a></li>
+<li class="toctree-l1"><a class="reference internal" href="question-answering.html">Question answering pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="global-aggregate.html">Global aggregate pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="age-architecture.html">Markdown to AGE Retrieval</a></li>
+</ul>
+
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="index.html">Documentation overview</a><ul>
+      <li>Previous: <a href="requirements.html" title="previous chapter">Requirements</a></li>
+      <li>Next: <a href="chunk-graph.html" title="next chapter">Chunk graph build</a></li>
+  </ul></li>
+</ul>
+</div>
+
+
+
+
+
+
+
+
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 8.1.3</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+      |
+      <a href="_sources/uml-class-view.rst.txt"
+          rel="nofollow">Page source</a>
+    </div>
+
+    
+
+    
+  </body>
+</html>
