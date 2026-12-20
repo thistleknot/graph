@@ -470,6 +470,7 @@ def search_section_graph(conn, bm25_conn, query: str, k: int, mode: str,
                             graph_build_id=graph_live[0], chunk_build_id=bm25_live[0])
     warnings: list[str] = []
     sparse_detail: dict[int, dict] = {}
+    ranked = None
     if mode == "hybrid":
         try:
             ranked = sg.ranked(query, include_references=include_references)
@@ -529,7 +530,7 @@ def search_section_graph(conn, bm25_conn, query: str, k: int, mode: str,
     if keys - set(by_key):
         raise AssertionError("active graph search result is missing matching BM25 section metadata")
     score_by_ord = {ord_: 1.0 / (RRF_K + rank + 1) for rank, ord_ in enumerate(order)}
-    if mode == "hybrid":
+    if mode == "hybrid" and ranked is not None:
         score_by_ord = {row["ord"]: float(row["adjusted_score"]) for row in ranked["rank_details"]}
     community_ids = sorted({section_rows[ord_]["community"] for ord_ in order if ord_ in section_rows})
     summaries = store.summaries(conn, sg.build, community_ids)
