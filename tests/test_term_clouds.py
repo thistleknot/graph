@@ -148,3 +148,26 @@ def test_match_question_entities_longest_first_non_overlapping_and_capped() -> N
     hits_all = match_question_entities(q, inventory, cap=10, max_df=2500)
     assert [h["surface"] for h in hits_all] == ["attention head", "CUDA kernel", "LoRA"]
     assert "model" not in [h["surface"] for h in hits_all]
+
+
+def test_cluster_entity_senses_merges_singletons_and_orders_by_weight() -> None:
+    """Bimodal cloud with 1 outlier yields 2 surviving senses (outlier merged), ordered dominant-first."""
+    from src.term_clouds import cluster_entity_senses
+
+    rng = np.random.default_rng(7)
+    d = 16
+    a = np.zeros(d); a[0] = 1.0
+    b = np.zeros(d); b[1] = 1.0
+    c = np.zeros(d); c[2] = 1.0  # single outlier
+    vecs = np.vstack([
+        a[None, :] + rng.normal(scale=0.02, size=(7, d)),
+        b[None, :] + rng.normal(scale=0.02, size=(4, d)),
+        c[None, :] + 0.3 * a[None, :],  # closer to A than B
+    ])
+    ords = list(range(len(vecs)))
+    clusters = cluster_entity_senses(vecs, ords, k_modes=3, min_cluster_size=2, max_exemplars=5)
+    assert len(clusters) == 2
+    assert clusters[0][0] == 0 and clusters[1][0] == 1
+    assert clusters[0][2] == 8 and clusters[1][2] == 4
+    assert abs(clusters[0][1] + clusters[1][1] - 1.0) < 1e-9
+    assert len(clusters[0][3]) == 5 and len(clusters[1][3]) == 4
