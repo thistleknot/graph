@@ -876,3 +876,49 @@ def test_has_new_arxiv_store_routes_search_and_agent_and_checks_map_before_db(mo
         assert agent_res.json()["route_mode"] == "retrieval_only_new_arxiv_store"
         assert any("certified_terms ignored" in w for w in agent_res.json()["warnings"])
 
+
+def test_agent_request_forwards_term_expansion_and_omits_when_false_A6(monkeypatch, tmp_path):
+    """A6. term_expansion defaults to False, forwards True to agent_answer, and surfaces only when requested."""
+    import section_graphrag as graph
+    import section_store as store
+    from fastapi.testclient import TestClient
+
+    assert api.AgentRequest(question="q").term_expansion is False
+    seen = []
+
+    class Connection:
+        def execute(self, *_args, **_kwargs):
+            return self
+        def fetchone(self):
+            return None
+        def fetchall(self):
+            return []
+        def close(self):
+            pass
+
+    def fake_agent(sg, question, **kwargs):
+        seen.append(kwargs["term_expansion"])
+        out = {
+            "question": question, "seeds": [], "subgraph": [], "partials": [], "partials_rejected": [],
+            "global_answer": "", "final": "ok", "evidence": [], "traversal": None, "section_scores": [],
+            "section_threshold": 0.0, "question_rejected": None,
+            "agent": {"nodes": {}, "read": {}, "trace": [], "stop": "done", "shown": []},
+        }
+        if kwargs["term_expansion"]:
+            out["term_expansion"] = {"expanded_terms": ["DoRA"], "sense_disambiguations": []}
+        return out
+
+    import types
+    monkeypatch.setattr(api.ss, "connect", lambda *a, **kw: Connection())
+    monkeypatch.setattr(store, "serving_release", lambda *_args: (91, "arxiv_sect_bpe", 7))
+    monkeypatch.setattr(graph, "SectionGraph", lambda *a, **kw: types.SimpleNamespace(
+        build=91, chunk_build=7, graph_backend="sql", bm25_coverage={}
+    ))
+    monkeypatch.setattr(graph, "agent_answer", fake_agent)
+    with TestClient(api.create_app(warm_start=False, aggregate_jobs_path=tmp_path / "jobs.sqlite")) as client:
+        r_off = client.post("/agent", json={"question": "How does LoRA work?"})
+        r_on = client.post("/agent", json={"question": "How does LoRA work?", "term_expansion": True})
+    assert r_off.status_code == 200 and "term_expansion" not in r_off.json()
+    assert r_on.status_code == 200 and r_on.json()["term_expansion"]["expanded_terms"] == ["DoRA"]
+    assert seen == [False, True]
+

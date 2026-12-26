@@ -626,3 +626,72 @@ def test_agent_answer_takes_the_same_flag_off_by_default_and_passes_the_block_G2
     assert inspect.signature(g.answer).parameters["certified_terms"].default is False
     src = inspect.getsource(g.agent_answer)
     assert "certified_definitions(question)" in src and "definitions=" in src
+
+
+def test_term_expansion_fails_fast_without_index_G28():
+    """R5. Missing sect_entity or ppmi_2nd rows raise RuntimeError instead of skipping silently."""
+    class EmptyConn:
+        def execute(self, sql, *_args):
+            class Row:
+                def fetchone(self):
+                    return (False,)
+            return Row()
+
+    with pytest.raises(RuntimeError, match="term expansion index unavailable for build 999"):
+        g.expand_query_terms(EmptyConn(), 999, "How does LoRA work?")
+
+
+def test_term_expansion_off_is_byte_identical_G28(monkeypatch):
+    """R5. With term_expansion=False, no entity index read runs and no term_expansion key is added."""
+    called = []
+    monkeypatch.setattr(g, "expand_query_terms", lambda *a, **kw: called.append(True))
+    sg = g.SectionGraph.__new__(g.SectionGraph)
+    sg.conn, sg.build, sg.params, sg.V, sg.col, sg._community_terms, sg.bm25_coverage = None, 1, {}, None, "emb", {}, {}
+    sg.embed = lambda q: np.zeros(4, np.float32)
+    sg.reranked_chunk_sections = lambda q, sel, include_references=False, extra_sparse_terms=None: ([1, 2], {})
+    monkeypatch.setattr(g.st, "seeds_dense", lambda *a, **kw: [2, 1])
+    res = sg.ranked("How does LoRA work?")
+    assert called == [] and "term_expansion" not in res
+
+
+def test_term_expansion_expands_sparse_and_disambiguates_senses_G28(monkeypatch):
+    """R5. Channel 1 appends ppmi_2nd only to sparse query; Channel 2 boosts winning sense exemplar_ords."""
+    class ReadyConn:
+        def execute(self, sql, *_args):
+            class Row:
+                def fetchone(self):
+                    return (True,)
+            return Row()
+
+    monkeypatch.setattr(g.st, "entity_inventory", lambda conn, build, max_df=2500: [(10, "kernel", 800), (20, "LoRA", 1300)])
+    monkeypatch.setattr(g.st, "entity_neighbors", lambda conn, build, ids, kinds, top_k, min_score: {
+        20: [{"ent_id": 21, "surface": "DoRA", "kind": "ppmi_2nd", "n_shared": 10, "score": 0.34},
+             {"ent_id": 22, "surface": "PEFT", "kind": "ppmi_2nd", "n_shared": 8, "score": 0.32}],
+        10: [{"ent_id": 11, "surface": "CUDA kernel", "kind": "ppmi_2nd", "n_shared": 5, "score": 0.28}],
+    })
+    e0 = np.zeros(768, np.float32); e0[0] = 1.0
+    e1 = np.zeros(768, np.float32); e1[1] = 1.0
+    monkeypatch.setattr(g.st, "entity_senses", lambda conn, build, ids: {
+        10: [
+            {"sense_id": 0, "weight": 0.5, "n_occ": 12, "exemplar_ords": [50], "emb": e0},
+            {"sense_id": 1, "weight": 0.5, "n_occ": 12, "exemplar_ords": [60], "emb": e1},
+        ]
+    })
+    seen_sparse = []
+    sg = g.SectionGraph.__new__(g.SectionGraph)
+    sg.conn, sg.build, sg.params, sg.V, sg.col, sg._community_terms, sg.bm25_coverage = ReadyConn(), 777, {}, None, "emb", {}, {}
+    sg.embed = lambda q: np.zeros(4, np.float32)
+
+    def fake_sparse(q, sel, include_references=False, extra_sparse_terms=None):
+        seen_sparse.append((q, list(sel), list(extra_sparse_terms or [])))
+        return [50, 60], {}
+
+    sg.reranked_chunk_sections = fake_sparse
+    monkeypatch.setattr(g.st, "seeds_dense", lambda *a, **kw: [50, 60])
+    # Encoder returns e1 -> sense_id=1 -> boosts ord 60 above ord 50 despite identical RRF score!
+    res = sg.ranked("How does LoRA optimize a kernel?", term_expansion=True, span_encoder=lambda *a: e1)
+    assert seen_sparse[0][1] == []  # G16 selected_terms untouched
+    assert seen_sparse[0][2] == ["DoRA", "PEFT", "CUDA kernel"]
+    assert res["ranked"][0] == 60
+    assert res["term_expansion"]["sense_disambiguations"][0]["sense_id"] == 1
+    assert res["term_expansion"]["sense_boost_ords"] == [60]

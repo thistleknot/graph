@@ -38,6 +38,7 @@ A2 Every accepted evidence row carries its key, ordinal, role, passage text, and
 A3 `/community-terms` exposes the live section build's stored Dunning term/G² records for the user dropdown. `/agent` accepts `selected_terms`; it leaves the original question intact, forwards terms to lexical/community ranking, and returns the selected terms plus adjusted seed scores. Unknown terms are ignored by the retriever and reported.
 A4 `/agent` establishes one monotonic deadline (timeout_seconds, default 180, range 5–480) before resolving history. Timeouts return HTTP 504; upstream model errors and empty/unfinished replies return HTTP 502. They never become successful evidence reports.
 A5 `/agent` accepts `certified_terms` (default false; section_graphrag G27). When true, human-certified term definitions from the auto-ontology store (`AUTO_ONTOLOGY_DSN`) that the question uses are added to the final prompt and the matched store ids and names return as `certified_terms`; an unreadable store returns HTTP 503. Without the field the request, the call, and the report are unchanged.
+A6 `/agent` accepts `term_expansion` (default false; section_graphrag G28). When true, `agent_answer` expands the sparse query using build-scoped `ppmi_2nd` neighbors and `ModernBERT-base` `sect_entity_sense` disambiguation and returns provenance as `term_expansion`. Without the field the request, the call, and the report are unchanged.
 Q7 API startup must verify a live build, load and validate the BPE chunk sparsevec build, vocabulary/IDF, and frozen tokenizer metadata, load the dense query embedder, and load the cross-encoder with a warm
     inference before it reports ready; text-only model imports must ignore unused torchvision/torchaudio packages;
     missing database or model prerequisites fail startup, not the first query.
@@ -675,6 +676,7 @@ class AgentRequest(BaseModel):
     graph_backend: Literal["sql", "age"] = Field(default="sql", description="Section-neighbor traversal backend; AGE never falls back to SQL.")
     include_community_map: bool = Field(default=False, description="Generate a request-specific UMAP image for final synthesis and Open WebUI.")
     certified_terms: bool = Field(default=False, description="Add human-certified term definitions from the auto-ontology store to the final prompt (needs AUTO_ONTOLOGY_DSN on this host; an unreadable store returns 503).")
+    term_expansion: bool = Field(default=False, description="Expand sparse retrieval via build-scoped ppmi_2nd neighbors and ModernBERT-base sect_entity_sense disambiguation (G28).")
     answer_kind: Literal["retrieval", "auto", "lexical_term", "semantic", "summary"] = Field(
         default="retrieval", description="Answer path; retrieval remains the compatibility default.")
 
@@ -1172,6 +1174,8 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 )
                 if request.certified_terms:
                     warnings.append("certified_terms ignored on retrieval_only_new_arxiv_store route.")
+                if request.term_expansion:
+                    warnings.append("term_expansion ignored on retrieval_only_new_arxiv_store route.")
                 if request.include_community_map:
                     warnings.append("include_community_map ignored on retrieval_only_new_arxiv_store route.")
                 return {
@@ -1232,6 +1236,7 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 community_map_output=map_output,
                 community_map_question=request.question,
                 certified_terms=request.certified_terms,
+                term_expansion=request.term_expansion,
             )
             require_request_budget(deadline)
             if request.include_community_map:
@@ -1241,7 +1246,7 @@ def create_app(label: str = BM25_LABEL, dsn: str | None = None, *, warm_start: b
                 "question", "seeds", "subgraph", "partials", "partials_rejected",
                 "global_answer", "final", "evidence", "traversal", "section_scores",
                 "section_threshold", "question_rejected", "agent", "bm25_coverage",
-                "selected_terms", "ignored_terms", "seed_scores", "certified_terms",
+                "selected_terms", "ignored_terms", "seed_scores", "certified_terms", "term_expansion",
             }
             report = {key: value for key, value in result.items() if key in included}
             report["original_question"] = request.question
