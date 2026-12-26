@@ -14,6 +14,7 @@
 | AGE EXPAND | Use build-matched AGE Cypher for section neighbors only when explicitly selected. | [optional] | G23 |
 | RESOURCES | Reuse immutable release-keyed tokenizer, vocabulary, section keys, community sets, and model. | [contract] | G24 |
 | DEFINITIONS | Add human-certified term definitions matched in the question to the final answer prompt, read from the auto-ontology store. | [optional] | G27 |
+| TERM EXPANSION | Expand the sparse query with `ppmi_2nd` entity neighbors and apply bounded post-RRF boosts from `ModernBERT-base` `sect_entity_sense` disambiguation. | [optional] | G28 |
 
 G1  The dense and BPE BM25 feature spaces are frozen for the live builds. Stored sparse vectors carry saturated term frequency; query weights carry IDF times query frequency. Dense and sparse scores are fused by rank because their scales differ.
 G6  WHEN the build holds the genre axes (section_store D7) the dense arm seeds from the vectors with them removed and projects the question the same way: hybrid recall@50 on the known-item
@@ -78,6 +79,7 @@ G24 Cache keys include explicit graph/BM25 build IDs or immutable model/tokenize
 G25 WHEN `community_map_image` is supplied, the image SHALL show the submitted question, its scored global communities and retrieved sections on the corpus UMAP, its actual global community summary, and the unchanged three example-query panels; only final synthesis SHALL receive the image. If history resolution changed the retrieval wording, the image SHALL label both wordings. The prompt SHALL identify the live panel as derived from this query and its summary, and the example panels as corpus context; factual claims SHALL remain grounded in retrieved source sections. IF the relevance gate rejects the query, THEN the image SHALL label the rejection and SHALL not imply that any community answered it.
 G26 WHEN final synthesis returns `finish_reason=length` and identifies its OpenRouter provider, retry that same prompt and optional image once with that provider excluded. IF the retry is unfinished, THEN fail without returning partial content. Agent actions, community summaries, and non-agent answers SHALL not use this retry.
 G27 (operator 2026-12-01, spec .spec/specs/certified-term-definitions R1-R10) WHERE `certified_terms` is true, WHEN the question contains the name or a synonym of a term whose description a human certified in the auto-ontology store (`AUTO_ONTOLOGY_DSN`, table `public.term`, read-only session), as a whole word or phrase in any case with an optional plural, the final answer prompt SHALL carry that term's certified description in a block labelled human-certified directly after the question: at most MAX_DEFINITIONS, longest matched name first, then name. The default is off and a question with no match leaves the prompt byte-identical. IF the store cannot be read the request FAILS with one error that names the certified term store and carries the cause (HTTP 503 on `/agent`); nothing falls back and nothing skips quietly. The matched ids and names come back as `certified_terms`. No certified term and no model call takes part in retrieval, communities, or the agent loop. Not measured: answer quality with a certified domain term (needs a live model run). `/agent` accepts `certified_terms` and returns the matched rows; the API host needs `AUTO_ONTOLOGY_DSN`.
+G28 (operator 2026-12-25, spec .spec/specs/hybrid-term-clouds R5) WHERE `term_expansion` is true (default off), WHEN the question matches `sect_entity` rows (`df <= 2500`, longest whole-word/phrase first, cap `6`), `expand_query_terms` fetches top `3` `ppmi_2nd` neighbors per matched entity (`min_score=0.25`, cap `8`, excluding terms already in `question`) and appends them strictly to the sparse query (never altering dense embeddings, `selected_terms`/`ignored_terms`, or synthesis prompts). For matched entities with `>= 2` stored `sect_entity_sense` prototypes, the matched question span is encoded via `ModernBERT-base` `span_mean_top4` (`layers -4..-1`, centered by `params["term_cloud_mean"]` when present) and sections in the winning sense's `exemplar_ords` receive a bounded post-RRF boost (`* 1.15`). Missing `sect_entity` or `ppmi_2nd` rows fail fast with `RuntimeError("term expansion index unavailable for build ...")`. Provenance returns under `result["term_expansion"]` only when enabled; default off is byte-identical.
 
 CLOSED: Selected terms are not LLM-rewritten query text and do not hard-filter communities. Their lexical effect enters the sparse arm; their Dunning effect reweights fused candidates before top-k.
 Preconditions: selected terms come from the active build's Dunning inventory; unknown or legacy terms without G² contribute no community affinity.
@@ -673,11 +675,13 @@ def run_agent(question: str, global_answer: str, initial: list[dict], tools, ask
 class Explorer:
     """G8, G13. The agent's database actions over one retrieval `got` of a SectionGraph: it turns section ords into node dicts, remembers which key is which ord, and runs each query's masked walk."""
 
-    def __init__(self, sg: "SectionGraph", got: dict, hops: int = HOPS, per_query: int = PER_QUERY, mode: str = "topup", selected_terms: list[str] | None = None, *, use_graph_hops: bool = True):
+    def __init__(self, sg: "SectionGraph", got: dict, hops: int = HOPS, per_query: int = PER_QUERY, mode: str = "topup", selected_terms: list[str] | None = None, *, use_graph_hops: bool = True, term_expansion: bool = False, span_encoder=None):
         self.sg, self.got, self.ord, self.queries, self.hops, self.per_query, self.mode, self.stats = sg, got, {}, 1, hops, per_query, mode, {}
         self.selected_terms = selected_terms or []
         self.last_query_text = got["question"]
         self.use_graph_hops = use_graph_hops
+        self.term_expansion = term_expansion
+        self.span_encoder = span_encoder
 
     def tag(self, nodes: list[dict], query: int, text: str) -> list[dict]:
         """G11. Guarantee: `nodes` each tagged with the query number and words that led to it."""
@@ -706,7 +710,7 @@ class Explorer:
         the shown sections the walk met. Mode 'topup' (the default, operator 2026-10-09): the query's own natural subgraph (the 'mask' walk with nothing masked), minus what is shown, plus as many
         more as were shown, hopped out along vector edges (`top_up`); `masked` in the stats is that count, k."""
         conn, build = self.sg.conn, self.sg.build
-        arms = self.sg.ranked(words, self.selected_terms)
+        arms = self.sg.ranked(words, self.selected_terms, term_expansion=self.term_expansion, span_encoder=self.span_encoder) if self.term_expansion else self.sg.ranked(words, self.selected_terms)
         if not self.use_graph_hops:
             unmasked = [o for o in arms["ranked"] if o not in masked]
             chosen = unmasked[:self.per_query]
@@ -743,6 +747,133 @@ class Explorer:
         """G11, G13. Guarantee: the subgraph of the agent's next query (the question is query 1), every section in `seen` masked."""
         self.queries += 1
         return self.walk(words, self.queries, {self.ord[k] for k in seen})
+
+
+@lru_cache(maxsize=1)
+def _modernbert_span_encoder():
+    """Lazy-cached CPU ModernBERT-base span encoder for query-time sense disambiguation (G28)."""
+    import term_clouds as tc
+    return tc.ModernBertSpanEncoder(device="cpu")
+
+
+def expand_query_terms(
+    conn,
+    build: int,
+    question: str,
+    *,
+    params: dict | None = None,
+    span_encoder=None,
+    max_entities: int = 6,
+    per_term: int = 3,
+    max_expansions: int = 8,
+    min_score: float = 0.25,
+) -> dict:
+    """G28. Expand a question using build-scoped `ppmi_2nd` neighbors and `sect_entity_sense` disambiguation.
+
+    Raises RuntimeError if the build lacks `sect_entity` or `sect_entity_edge (kind='ppmi_2nd')` rows.
+    """
+    import term_clouds as tc
+
+    has_ent = conn.execute("SELECT EXISTS(SELECT 1 FROM sect_entity WHERE build_id = %s)", (int(build),)).fetchone()[0]
+    has_ppmi = conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM sect_entity_edge WHERE build_id = %s AND kind = 'ppmi_2nd')", (int(build),)
+    ).fetchone()[0]
+    if not has_ent or not has_ppmi:
+        raise RuntimeError(f"term expansion index unavailable for build {build}")
+
+    inventory = _cached_release_resource(
+        ("entity-inventory", int(build)),
+        lambda: st.entity_inventory(conn, int(build), max_df=2500),
+    )
+    matched = tc.match_question_entities(question, inventory, cap=max_entities, max_df=2500)
+    if not matched:
+        return {
+            "matched_entities": [],
+            "ppmi_expansions": [],
+            "expanded_terms": [],
+            "sense_disambiguations": [],
+            "sense_boost_ords": [],
+        }
+
+    matched_ids = [m["ent_id"] for m in matched]
+    nbrs_by_ent = st.entity_neighbors(conn, int(build), matched_ids, kinds=("ppmi_2nd",), top_k=per_term, min_score=min_score)
+
+    q_low = question.lower()
+    raw_exps: list[dict] = []
+    seen_lower: set[str] = set()
+    for m in matched:
+        for nb in nbrs_by_ent.get(m["ent_id"], []):
+            surf = nb["surface"]
+            sl = surf.casefold()
+            if sl in seen_lower:
+                continue
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(surf)}(?![A-Za-z0-9_])", q_low, re.IGNORECASE):
+                continue
+            seen_lower.add(sl)
+            raw_exps.append({
+                "source_ent_id": m["ent_id"],
+                "source_surface": m["surface"],
+                "ent_id": nb["ent_id"],
+                "surface": surf,
+                "score": round(float(nb["score"]), 4),
+            })
+    raw_exps.sort(key=lambda r: (-r["score"], r["surface"].casefold()))
+    ppmi_exps = raw_exps[:max_expansions]
+    expanded_terms = [r["surface"] for r in ppmi_exps]
+
+    senses_by_ent = st.entity_senses(conn, int(build), matched_ids)
+    corpus_mean = None
+    if params and params.get("term_cloud_mean") is not None:
+        corpus_mean = np.asarray(params["term_cloud_mean"], dtype=np.float32)
+
+    sense_disamb: list[dict] = []
+    boost_ords: set[int] = set()
+    enc_fn = span_encoder
+    for m in matched:
+        slist = senses_by_ent.get(m["ent_id"], [])
+        if len(slist) < 2:
+            continue
+        if enc_fn is None:
+            enc_obj = _modernbert_span_encoder()
+            enc_fn = enc_obj.encode_span
+        qvec = enc_fn(question, m["char_start"], m["char_end"], corpus_mean)
+        if qvec is None:
+            continue
+        qvec = np.asarray(qvec, dtype=np.float32)
+        qn = float(np.linalg.norm(qvec))
+        if qn < 1e-12:
+            continue
+        qvec = qvec / qn
+        best = None
+        best_sim = -2.0
+        for srow in slist:
+            svec = np.asarray(srow["emb"], dtype=np.float32)
+            sn = float(np.linalg.norm(svec))
+            if sn < 1e-12:
+                continue
+            sim = float(np.dot(qvec, svec / sn))
+            if sim > best_sim:
+                best_sim = sim
+                best = srow
+        if best is not None:
+            ex_ords = [int(o) for o in best["exemplar_ords"]]
+            boost_ords.update(ex_ords)
+            sense_disamb.append({
+                "ent_id": m["ent_id"],
+                "surface": m["surface"],
+                "sense_id": int(best["sense_id"]),
+                "n_senses": len(slist),
+                "sim": round(best_sim, 4),
+                "exemplar_ords": ex_ords,
+            })
+
+    return {
+        "matched_entities": matched,
+        "ppmi_expansions": ppmi_exps,
+        "expanded_terms": expanded_terms,
+        "sense_disambiguations": sense_disamb,
+        "sense_boost_ords": sorted(boost_ords),
+    }
 
 
 def community_term_affinities(selected_terms: list[str], terms_by_community: dict[int, list[dict]]) -> dict[int, float]:
@@ -914,8 +1045,14 @@ class SectionGraph:
         return se.center(se.pool(self.model, [text]), self.mu)[0][0]
 
     def ranked(self, question: str, selected_terms: list[str] | None = None,
-               include_references: bool = False) -> dict:
-        """G1, G6, G13, G16. Require: original question and optional live Dunning terms. Guarantee: dense rank from the question, lexical rank from question plus terms, fused and community-reweighted order with score trace."""
+               include_references: bool = False, *, term_expansion: bool = False, span_encoder=None) -> dict:
+        """G1, G6, G13, G16, G28. Require: original question and optional live Dunning terms. Guarantee: dense rank from the question, lexical rank from question plus terms (and optional ppmi_2nd expansions), fused and community-reweighted order with score trace."""
+        expansion = expand_query_terms(
+            self.conn, self.build, question, params=self.params, span_encoder=span_encoder
+        ) if term_expansion else None
+        extra_sparse = expansion["expanded_terms"] if expansion else None
+        boost_set = set(expansion["sense_boost_ords"]) if expansion else set()
+
         requested_terms = list(dict.fromkeys(term.strip().casefold() for term in (selected_terms or []) if isinstance(term, str) and term.strip()))
         if requested_terms and self._community_terms is None:
             self._community_terms = st.community_dunning_terms(self.conn, self.build)
@@ -928,9 +1065,14 @@ class SectionGraph:
         else:
             import section_genre as sgn
             qd, self.col = sgn.remove_axes(q[None, :], self.V)[0], "emb_b"
-        sparse_orders, sparse_detail = self.reranked_chunk_sections(
-            question, selected_terms, include_references=include_references
-        )
+        if extra_sparse:
+            sparse_orders, sparse_detail = self.reranked_chunk_sections(
+                question, selected_terms, include_references=include_references, extra_sparse_terms=extra_sparse
+            )
+        else:
+            sparse_orders, sparse_detail = self.reranked_chunk_sections(
+                question, selected_terms, include_references=include_references
+            )
         arms = {"dense": st.seeds_dense(self.conn, self.build, qd, POOL, col=self.col), "sparse": sparse_orders}
         fused = rrf(list(arms.values()))
         affinities, community_by_ord = {}, {}
@@ -941,16 +1083,22 @@ class SectionGraph:
         for ord_, score in fused:
             cid = community_by_ord.get(ord_)
             affinity = affinities.get(cid, 0.0)
+            adjusted = score * (1.0 + 0.25 * affinity)
+            if ord_ in boost_set:
+                adjusted *= 1.15
             details.append({"ord": ord_, "community": cid, "rrf_score": score,
-                            "affinity": affinity, "adjusted_score": score * (1.0 + 0.25 * affinity),
+                            "affinity": affinity, "adjusted_score": adjusted,
                             **sparse_detail.get(ord_, {})})
         details.sort(key=lambda row: (-row["adjusted_score"], row["ord"]))
-        return {"q": q, "qd": qd, "col": self.col, "arms": arms, "ranked": [row["ord"] for row in details],
-                "selected_terms": selected_terms, "ignored_terms": ignored_terms, "rank_details": details,
-                "bm25_coverage": self.bm25_coverage}
+        out = {"q": q, "qd": qd, "col": self.col, "arms": arms, "ranked": [row["ord"] for row in details],
+               "selected_terms": selected_terms, "ignored_terms": ignored_terms, "rank_details": details,
+               "bm25_coverage": self.bm25_coverage}
+        if term_expansion:
+            out["term_expansion"] = expansion
+        return out
 
     def reranked_chunk_sections(self, question: str, selected_terms: list[str],
-                                include_references: bool = False) -> tuple[list[int], dict[int, dict]]:
+                                include_references: bool = False, *, extra_sparse_terms: list[str] | None = None) -> tuple[list[int], dict[int, dict]]:
         """Retrieve chunk BM25 candidates, rerank locally, then fold to graph sections.
 
         Require:
@@ -962,11 +1110,12 @@ class SectionGraph:
         Assert:
             Every returned section ord belongs to this graph build.
         """
+        sparse_extras = list(selected_terms) + list(extra_sparse_terms or [])
         if getattr(self, "_use_arxiv_sections", False):
             import re as _re
             from collections import Counter as _Counter
             import requests as _req
-            sparse_query = " ".join([question, *selected_terms]) if selected_terms else question
+            sparse_query = " ".join([question, *sparse_extras]) if sparse_extras else question
             counts = _Counter(self.chunk_tokenizer.encode(" ".join(_re.findall(r"[a-z0-9]+", sparse_query.lower()))).ids)
             weights = {tid: self.chunk_idf_map[tid] * cnt for tid, cnt in counts.items()
                        if tid in self.chunk_idf_map and self.chunk_idf_map[tid] > 0}
@@ -1021,7 +1170,7 @@ class SectionGraph:
             detail = {s_ord: {"score": float(sc), "bm25_score": bm25_scores.get(s_ord, 0.0)} for s_ord, sc in ordered}
             return section_orders, detail
 
-        sparse_query = " ".join([question, *selected_terms]) if selected_terms else question
+        sparse_query = " ".join([question, *sparse_extras]) if sparse_extras else question
         def bpe_terms(text: str) -> list[str]:
             return [piece for word in sparse.tokenize(text) for piece in self.chunk_tokenizer.encode(word).tokens]
 
@@ -1042,7 +1191,7 @@ class SectionGraph:
                     and (meta[ord_][1], meta[ord_][2]) in self.chunk_section_ord]
         if not eligible:
             return [], {}
-        adj = sparse.adjacency_scores([question, *selected_terms], [row[2][3] for row in eligible], self.chunk_tokenizer)
+        adj = sparse.adjacency_scores([question, *sparse_extras], [row[2][3] for row in eligible], self.chunk_tokenizer)
         ranked = sorted(zip(eligible, adj), key=lambda item: (-item[1]["score"], -item[0][1], item[0][0]))
         section_orders, detail = [], {}
         for (chunk_ord, bm25_score, row), score in ranked:
@@ -1056,9 +1205,9 @@ class SectionGraph:
         assert all(ord_ in self.chunk_section_ord.values() for ord_ in section_orders)
         return section_orders, detail
 
-    def retrieve(self, question: str, k: int = 3, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, selected_terms: list[str] | None = None, *, use_graph_hops: bool = True) -> dict:
-        """G15. Return the candidates for global scoring: every multi-section community with a draft summary, largest first. `m` remains accepted for call compatibility but no longer caps this global lens."""
-        r = self.ranked(question, selected_terms)
+    def retrieve(self, question: str, k: int = 3, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, selected_terms: list[str] | None = None, *, use_graph_hops: bool = True, term_expansion: bool = False, span_encoder=None) -> dict:
+        """G15, G28. Return the candidates for global scoring: every multi-section community with a draft summary, largest first. `m` remains accepted for call compatibility but no longer caps this global lens."""
+        r = self.ranked(question, selected_terms, term_expansion=term_expansion, span_encoder=span_encoder) if term_expansion else self.ranked(question, selected_terms)
         q, qd, arms = r["q"], r["qd"], r["arms"]
         seeds = r["ranked"][:k]
         sub = expand(seeds, self.neighbours(seeds, per_seed)) if use_graph_hops else []
@@ -1067,10 +1216,13 @@ class SectionGraph:
         if self.exclude_genre:
             candidates = [c for c in candidates if c not in self.genre]
         seed_set = set(seeds)
-        return {"question": question, "seeds": seeds, "arms": arms, "subgraph": sub, "lab_of": lab_of, "qd": qd, "col": self.col,
-                "candidates": candidates, "ranked": r["ranked"], "selected_terms": r["selected_terms"],
-                "ignored_terms": r["ignored_terms"], "bm25_coverage": r["bm25_coverage"],
-                "seed_scores": [row for row in r["rank_details"] if row["ord"] in seed_set]}
+        out = {"question": question, "seeds": seeds, "arms": arms, "subgraph": sub, "lab_of": lab_of, "qd": qd, "col": self.col,
+               "candidates": candidates, "ranked": r["ranked"], "selected_terms": r["selected_terms"],
+               "ignored_terms": r["ignored_terms"], "bm25_coverage": r["bm25_coverage"],
+               "seed_scores": [row for row in r["rank_details"] if row["ord"] in seed_set]}
+        if term_expansion:
+            out["term_expansion"] = r["term_expansion"]
+        return out
 
     def items(self, got: dict, centre_k: int = CENTRE_K, closest_k: int = CLOSEST_K) -> list[dict]:
         """G5, G7. Guarantee: the evidence list for the final step: the centrepoint of each of the top `centre_k` communities (by how many subgraph sections they hold), then the `closest_k`
@@ -1207,7 +1359,7 @@ def rejection_reason(scores: list[dict], threshold: float) -> str:
     return "Question rejected: no section passed the cross-encoder relevance check%s." % top
 
 
-def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, certified_terms: bool = False, *, verifier=None, use_graph_hops: bool = True) -> dict:
+def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, certified_terms: bool = False, *, verifier=None, use_graph_hops: bool = True, term_expansion: bool = False, span_encoder=None) -> dict:
     """Answer directly from the loaded graph and retained evidence.
 
     Args:
@@ -1232,7 +1384,13 @@ def answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None
     model = model or scz.MODEL
     definitions, matched = certified_definitions(question) if certified_terms else ("", [])     # G27: read first so a broken store fails before any retrieval
     extra = {"certified_terms": matched} if certified_terms else {}
-    got = sg.retrieve(question, k, per_seed, m) if use_graph_hops else sg.retrieve(question, k, per_seed, m, use_graph_hops=False)
+    ret_kw = {}
+    if not use_graph_hops:
+        ret_kw["use_graph_hops"] = False
+    if term_expansion:
+        ret_kw["term_expansion"] = True
+        ret_kw["span_encoder"] = span_encoder
+    got = sg.retrieve(question, k, per_seed, m, **ret_kw)
     glob = global_view(sg, got, model)
     if glob["question_rejected"]:
         return {**got, **glob, "final": glob["question_rejected"], "evidence": [], **extra}
@@ -1346,7 +1504,7 @@ def render_query_community_map(sg: SectionGraph, result: dict, base_path: str, o
 def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None = None, per_seed: int = PER_SEED, m: int = MAX_CANDIDATES, agent_model: str | None = None,
                  catalogue_mode: str = "sample", hops: int = HOPS, queries: int = AGENT_QUERIES, per_query: int = PER_QUERY, selected_terms: list[str] | None = None,
                  deadline: float | None = None, community_map_image: str | None = None,
-                 community_map_output: str | None = None, community_map_question: str | None = None, certified_terms: bool = False, *, verifier=None, use_graph_hops: bool = True) -> dict:
+                 community_map_output: str | None = None, community_map_question: str | None = None, certified_terms: bool = False, *, verifier=None, use_graph_hops: bool = True, term_expansion: bool = False, span_encoder=None) -> dict:
     """Investigate the question and compare its evidence for the API's agent endpoint.
 
     Args:
@@ -1389,7 +1547,13 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
     definitions, matched = certified_definitions(question) if certified_terms else ("", [])     # G27: read first so a broken store fails before any retrieval
     extra = {"certified_terms": matched} if certified_terms else {}
     started = time.monotonic()
-    got = sg.retrieve(question, k, per_seed, m, selected_terms) if use_graph_hops else sg.retrieve(question, k, per_seed, m, selected_terms, use_graph_hops=False)
+    ret_kw = {}
+    if not use_graph_hops:
+        ret_kw["use_graph_hops"] = False
+    if term_expansion:
+        ret_kw["term_expansion"] = True
+        ret_kw["span_encoder"] = span_encoder
+    got = sg.retrieve(question, k, per_seed, m, selected_terms, **ret_kw)
     LOG.info("Graph stage=retrieval elapsed=%.2fs seeds=%d", time.monotonic() - started, len(got["seeds"]))
     glob = global_view(sg, got, model, deadline=deadline)
     LOG.info("Graph stage=global elapsed=%.2fs passing=%d", time.monotonic() - started,
@@ -1405,7 +1569,7 @@ def agent_answer(sg: SectionGraph, question: str, k: int = 3, model: str | None 
                                             "nodes": [], "map_context_only": True},
                                        community_map_image, community_map_output)
         return rejected
-    ex = Explorer(sg, got, hops, per_query, selected_terms=got["selected_terms"], use_graph_hops=use_graph_hops)
+    ex = Explorer(sg, got, hops, per_query, selected_terms=got["selected_terms"], use_graph_hops=use_graph_hops, term_expansion=term_expansion, span_encoder=span_encoder)
     run = run_agent(question, glob["global_answer"], ex.initial(), ex, lambda p: scz.chat(agent_model, p, deadline=deadline)["content"], queries,
                     catalogue=None if catalogue_mode == "none" else st.community_catalogue(sg.conn, sg.build), seed=zlib.crc32(question.encode()), mode=catalogue_mode,
                     facts=st.community_entity_lines(sg.conn, sg.build), hops=hops, per_query=per_query)
