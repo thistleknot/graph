@@ -68,6 +68,19 @@ CREATE TABLE IF NOT EXISTS sect_entity_sense (
 - `AgentRequest.term_expansion: bool = False`.
 - Forwarded to `agent_answer(..., term_expansion=request.term_expansion)`; `"term_expansion"` included in `report` only when requested; warning emitted if set on `retrieval_only_new_arxiv_store`.
 
-## Observed live validation (`build_id = 3949`)
+## Observed live validation (`build_id = 3949`, 2026-12-25)
 
-_Populated in `T3`._
+- **Populated counts (`src/term_clouds.py`):**
+  - `sect_entity`: `39,265` (copied from `build_id=1163` with 100% `81,473/81,473` exact `(ord, doc_id, section_idx, text)` match)
+  - `sect_mention`: `1,074,890`
+  - `sect_community.entities`: `287` communities populated (`min_in=3`)
+  - `sect_entity_edge`: `ppmi_2nd = 74,007` (`480.7s`, `alpha=0.75`, `9.50M` PPMI nnz, `df>=5`, `top_k=15`, `min_score=0.20`), `cloud_wot = 1,742` (`min_score=0.45`, `top_k=15`)
+  - `sect_entity_sense`: `1,383` rows across `509` entities (`12,059/12,059` valid ModernBERT-base `span_mean_top4` passages encoded on `rtx5000` in `168.5s`, lease `term-clouds-1798249901` released cleanly)
+- **Live 4-query validation (`src/term_clouds.py validate --build-id 3949` -> `VALIDATE_BUILD_OK`, exit 0):**
+  - **Q1 (`LoRA`):** expanded `['DoRA', 'PEFT', 'Low-Rank Adaptation']`.
+  - **Q2 (`LayerNorm`):** expanded `['RMSNorm', 'layer normalization', 'activation function']`.
+  - **Q3-systems (fused `kernel` in CUDA/Triton/FlashAttention):** `kernel` selected **`sense_id=1`** (`n_senses=3, sim=0.2506`; exemplars: `arxiv/2404_14619#9 (4. Benchmarking)`, `arxiv/2406_02528#1 (Abstract)`, `arxiv/2410_21465#18 (A.1 System Implementation.)`).
+  - **Q4-math (positive definite `kernel` in RKHS/Gaussian process/ridge regression):** `kernel` selected **`sense_id=2`** (`n_senses=3, sim=0.1846`; exemplars: `arxiv/2311_00502#3 (2 Approach)`, `arxiv/2312_17172#30 (B.2. 2D Rotary Embedding)`, `arxiv/2404_03900#40 (E.5 Computational Efficiency)`).
+- **Observed data-quality notes:**
+  - `backfill-entities` took `1886.9s` because Postgres lacked fresh planner statistics before `community_entities` (consider running `ANALYZE` after bulk copy in future rebuilds).
+  - Pre-existing `sect_entity` row `"How does"` (inherited from `build_id=1163`) matched on question phrasing; harmless here but worth filtering stop-phrases during future entity derivation.
