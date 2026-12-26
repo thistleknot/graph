@@ -122,3 +122,29 @@ def test_asymmetric_wot_beats_barycenter_on_bimodal_polysemy() -> None:
     assert abs(bary_a - 0.707) < 0.06 and abs(bary_b - 0.707) < 0.06
     assert wot_a > 0.97 and wot_b > 0.97
     assert w2_a > 0.90, f"Balanced W2 should penalize unrelated sense mass (>0.90), got {w2_a:.4f}"
+
+
+def test_match_question_entities_longest_first_non_overlapping_and_capped() -> None:
+    """Whole-word/phrase matching respects longest-first, non-overlap, case-insensitivity, max_df, and cap."""
+    from src.term_clouds import match_question_entities
+
+    inventory = [
+        (1, "kernel", 850),
+        (2, "CUDA kernel", 34),
+        (3, "attention", 1500),
+        (4, "attention head", 225),
+        (5, "model", 5000),        # over max_df
+        (6, "LoRA", 1343),
+        (7, "head", 400),
+        (8, "ridge", 76),
+    ]
+    q = "How does a cuda kernel speed up attention head projections with lora, not model kernels?"
+    hits = match_question_entities(q, inventory, cap=3, max_df=2500)
+    assert [h["surface"] for h in hits] == ["attention head", "CUDA kernel", "LoRA"]
+    # Verify exact character offsets match substrings in question
+    for h in hits:
+        assert q[h["char_start"]:h["char_end"]].lower() == h["surface"].lower()
+    # Uncapped: bare "kernel" and "head" remain excluded because spans were already occupied by longer phrases
+    hits_all = match_question_entities(q, inventory, cap=10, max_df=2500)
+    assert [h["surface"] for h in hits_all] == ["attention head", "CUDA kernel", "LoRA"]
+    assert "model" not in [h["surface"] for h in hits_all]

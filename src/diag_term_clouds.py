@@ -40,10 +40,19 @@ if str(ROOT) not in sys.path:
 
 from src import config
 from src.entity_derive import _TOKEN
+from src.term_clouds import (
+    MODEL_ID,
+    SCHEDULER,
+    _compile_combined_pattern,
+    _l2_csr,
+    _l2_rows,
+    _norm_tok,
+    align_char_span_to_tokens,
+    compute_ppmi_csr,
+    spherical_kmeans_modes,
+)
 
 BUILD_ID = 1163
-MODEL_ID = "answerdotai/ModernBERT-base"
-SCHEDULER = r"C:\Users\user\Documents\ComfyUI\gpu_schedule.py"
 
 CACHE_PPMI = ROOT / ".tmp" / "term_clouds_ppmi_1163.npz"
 CACHE_MBERT = ROOT / ".tmp" / "term_clouds_modernbert_1163.npz"
@@ -130,78 +139,6 @@ def _term_pattern(term: str) -> re.Pattern[str]:
     escaped = re.escape(term)
     flags = 0 if term in _CASE_SENSITIVE_TERMS else re.IGNORECASE
     return re.compile(rf"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])", flags)
-
-
-def _compile_combined_pattern(terms: list[str]) -> tuple[re.Pattern[str], dict[str, list[str]]]:
-    """Compile one longest-first case-insensitive alternation regex and a lowercase->exact-terms map.
-
-    Case-sensitive terms are filtered on match hits via `if term in _CASE_SENSITIVE_TERMS and raw != term`.
-    """
-    ordered = sorted(terms, key=lambda s: (-len(s), s))
-    by_lower: dict[str, list[str]] = collections.defaultdict(list)
-    uniq_lower: list[str] = []
-    seen: set[str] = set()
-    for t in ordered:
-        tl = t.lower()
-        by_lower[tl].append(t)
-        if tl not in seen:
-            seen.add(tl)
-            uniq_lower.append(re.escape(tl))
-    pat = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(uniq_lower) + r")(?![A-Za-z0-9_])", re.IGNORECASE)
-    return pat, dict(by_lower)
-
-
-def _norm_tok(tok: str) -> str:
-    """Case-preserving for acronyms/mixed-case tokens; lowercase only if plain Title/lower."""
-    if len(tok) >= 2 and (tok.isupper() or any(c.isupper() for c in tok[1:])):
-        return tok
-    return tok.lower()
-
-
-def _l2_rows(mat: np.ndarray, eps: float = 1e-12) -> np.ndarray:
-    norms = np.linalg.norm(mat, axis=1, keepdims=True)
-    return mat / np.maximum(norms, eps)
-
-
-def _l2_csr(mat: sp.csr_matrix) -> sp.csr_matrix:
-    mat = mat.tocsr().astype(np.float32, copy=False)
-    norms = np.sqrt(np.asarray(mat.multiply(mat).sum(axis=1)).ravel())
-    norms[norms == 0.0] = 1.0
-    return (sp.diags(1.0 / norms, dtype=np.float32) @ mat).tocsr()
-
-
-def compute_ppmi_csr(counts: sp.csr_matrix, alpha: float = 1.0) -> sp.csr_matrix:
-    """Compute (context-smoothed) PPMI on a sparse count matrix (rows=terms, cols=contexts).
-
-    When alpha != 1.0, applies Levy & Goldberg (2014) context distribution smoothing: p_alpha(c) ~ count(c)^alpha.
-    """
-    counts = counts.tocsr().astype(np.float64, copy=False)
-    total = float(counts.sum())
-    if total <= 0.0 or counts.nnz == 0:
-        return sp.csr_matrix(counts.shape, dtype=np.float32)
-    row_sum = np.asarray(counts.sum(axis=1)).ravel()
-    col_sum = np.asarray(counts.sum(axis=0)).ravel()
-    if alpha != 1.0:
-        col_pow = np.power(np.maximum(col_sum, 0.0), alpha)
-        col_denom = float(col_pow.sum())
-        p_col = col_pow / max(col_denom, 1e-18)
-    else:
-        p_col = col_sum / total
-
-    p_row = row_sum / total
-    coo = counts.tocoo()
-    denom = p_row[coo.row] * p_col[coo.col]
-    valid = (coo.data > 0.0) & (denom > 0.0)
-    vals = np.zeros_like(coo.data, dtype=np.float64)
-    vals[valid] = np.log((coo.data[valid] / total) / denom[valid])
-    pos = vals > 0.0
-    out = sp.csr_matrix(
-        (vals[pos].astype(np.float32), (coo.row[pos], coo.col[pos])),
-        shape=counts.shape,
-        dtype=np.float32,
-    )
-    out.eliminate_zeros()
-    return _l2_csr(out)
 
 
 def _tokenize_with_spans(text: str) -> list[tuple[str, int, int]]:
@@ -332,50 +269,6 @@ def partial_emd_highs(mu: np.ndarray, nu: np.ndarray, C: np.ndarray, q: float = 
     real_mass = float(pi_aug[:n, :m].sum())
     real_cost = float(np.sum(pi_aug[:n, :m] * C))
     return real_cost / max(real_mass, 1e-12)
-
-
-def spherical_kmeans_modes(U: np.ndarray, k_modes: int = 3, max_iter: int = 15) -> tuple[np.ndarray, np.ndarray]:
-    """Deterministic farthest-point spherical k-means into <= k_modes unit prototypes + mass weights."""
-    n, d = U.shape
-    Un = _l2_rows(np.asarray(U, dtype=np.float64))
-    if n <= k_modes or n < 4:
-        return Un, np.full(n, 1.0 / n, dtype=np.float64)
-
-    # Farthest-point init starting from point furthest from mean
-    mean_v = Un.mean(axis=0, keepdims=True)
-    mean_v = _l2_rows(mean_v)[0]
-    first = int(np.argmin(Un @ mean_v))
-    chosen = [first]
-    min_dist = 1.0 - Un @ Un[first]
-    while len(chosen) < k_modes:
-        nxt = int(np.argmax(min_dist))
-        if min_dist[nxt] < 1e-8:
-            break
-        chosen.append(nxt)
-        min_dist = np.minimum(min_dist, 1.0 - Un @ Un[nxt])
-
-    k = len(chosen)
-    centers = Un[chosen].copy()
-    labels = np.zeros(n, dtype=np.int32)
-    for _ in range(max_iter):
-        sims = Un @ centers.T
-        new_labels = np.argmax(sims, axis=1)
-        if np.array_equal(new_labels, labels):
-            break
-        labels = new_labels
-        for c in range(k):
-            mask = labels == c
-            if mask.any():
-                centers[c] = _l2_rows(Un[mask].mean(axis=0, keepdims=True))[0]
-
-    # Keep non-empty clusters
-    kept_c, kept_w = [], []
-    for c in range(k):
-        cnt = int((labels == c).sum())
-        if cnt > 0:
-            kept_c.append(centers[c])
-            kept_w.append(cnt / n)
-    return np.asarray(kept_c, dtype=np.float64), np.asarray(kept_w, dtype=np.float64)
 
 
 def cloud_barycenter_cos(U: np.ndarray, V: np.ndarray) -> float:
@@ -990,29 +883,6 @@ def build_ppmi_views(build_id: int = BUILD_ID, window: int = 10, max_ctx: int = 
 
 
 # --------------------------------------------------------------------------------------------- Step 2: ModernBERT
-def align_char_span_to_tokens(
-    offsets: list[tuple[int, int]] | np.ndarray,
-    char_start: int,
-    char_end: int,
-) -> tuple[int, int] | None:
-    """Return half-open token span [tok_start, tok_end) overlapping [char_start, char_end).
-
-    Explicitly ignores special tokens whose offset pair is (0, 0).
-    """
-    t_start, t_end = -1, -1
-    for j, pair in enumerate(offsets):
-        os_, oe_ = int(pair[0]), int(pair[1])
-        if os_ == 0 and oe_ == 0:
-            continue
-        if max(os_, char_start) < min(oe_, char_end):
-            if t_start == -1:
-                t_start = j
-            t_end = j + 1
-    if t_start < 0:
-        return None
-    return t_start, t_end
-
-
 def _gpu_lease_acquire(job: str, eta_s: int = 180) -> str | None:
     job_id = f"term-clouds-{int(time.time())}"
     cmd = [

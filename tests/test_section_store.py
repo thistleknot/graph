@@ -492,3 +492,51 @@ def test_lookups_return_whole_rows(conn):
     assert st.summaries(conn, b, [0, 2])[2]["title"] == "C2" and st.summaries(conn, b, [0, 2])[2]["genre_flag"] is True
     sec = st.sections(conn, b, [1])[1]
     assert sec["doc_id"] == "arxiv/p1" and sec["community"] == 0 and "verifies draft tokens" in sec["text"]
+
+
+def test_persist_entity_edges_kind_isolates_kinds_and_queries_symmetrically_D16(conn):
+    b, _ = build(conn)
+    st.persist_mentions(conn, b, SURF, MENT)
+    assert st.entity_edges(conn, b, min_shared=1, max_df=6) == 1
+    assert st.persist_entity_edges_kind(conn, b, "ppmi_2nd", [(1, 0, 10, 0.42), (0, 2, 5, 0.31), (1, 1, 9, 1.0)]) == 2
+    assert st.persist_entity_edges_kind(conn, b, "cloud_wot", [(0, 1, 4, 0.65)]) == 1
+    # Replacing ppmi_2nd leaves co_mention and cloud_wot untouched
+    assert st.persist_entity_edges_kind(conn, b, "ppmi_2nd", [(2, 0, 7, 0.55)]) == 1
+    counts = dict(conn.execute(
+        "SELECT kind, count(*) FROM sect_entity_edge WHERE build_id = %s GROUP BY kind", (b,)
+    ).fetchall())
+    assert counts == {"co_mention": 1, "ppmi_2nd": 1, "cloud_wot": 1}
+    nbrs = st.entity_neighbors(conn, b, [2, 1], kinds=("ppmi_2nd", "cloud_wot"), top_k=3, min_score=0.50)
+    assert [(n["ent_id"], n["kind"]) for n in nbrs[2]] == [(0, "ppmi_2nd")]
+    assert [(n["ent_id"], n["kind"]) for n in nbrs[1]] == [(0, "cloud_wot")]
+
+
+def test_persist_and_read_entity_senses_D16(conn):
+    b, _ = build(conn)
+    st.persist_mentions(conn, b, SURF, MENT)
+    e0 = np.zeros(768, np.float32); e0[0] = 1.0
+    e1 = np.zeros(768, np.float32); e1[1] = 1.0
+    cm = np.full(768, 0.01, np.float32)
+    n = st.persist_entity_senses(conn, b, [(0, 0, 0.6, 12, [0, 2], e0), (0, 1, 0.4, 8, [1, 3], e1)], corpus_mean=cm)
+    assert n == 2
+    got = st.entity_senses(conn, b, [0, 1])
+    assert len(got[0]) == 2 and got[1] == []
+    assert got[0][0]["sense_id"] == 0 and got[0][0]["exemplar_ords"] == [0, 2]
+    assert abs(float(np.dot(got[0][0]["emb"], e0)) - 1.0) < 1e-5
+    assert abs(float(np.dot(got[0][1]["emb"], e1)) - 1.0) < 1e-5
+    stored_mean = conn.execute("SELECT params->'term_cloud_mean' FROM sect_build WHERE build_id = %s", (b,)).fetchone()[0]
+    assert len(stored_mean) == 768 and abs(stored_mean[0] - 0.01) < 1e-5
+
+
+def test_copy_entities_between_builds_checks_exact_text_parity_D16(conn):
+    src, _ = build(conn, tag="src_copy")
+    st.persist_mentions(conn, src, SURF, MENT)
+    dst, _ = build(conn, tag="dst_copy")
+    n_ent, n_ment, n_comm = st.copy_entities_between_builds(conn, src, dst)
+    assert (n_ent, n_ment, n_comm) == (3, len(MENT), 0)  # default min_in=3 on 2-section communities
+    assert st.community_entities(conn, dst, min_in=1) == 2
+    assert len(st.entity_inventory(conn, dst, max_df=10)) == 3
+    # Mutate one section's text in dst -> fail closed!
+    conn.execute("UPDATE sect_node SET text = text || ' tampered' WHERE build_id = %s AND ord = 0", (dst,))
+    with pytest.raises(RuntimeError, match="mismatch"):
+        st.copy_entities_between_builds(conn, src, dst)
