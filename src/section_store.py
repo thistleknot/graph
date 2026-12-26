@@ -59,6 +59,7 @@ D10 Entity edges are a second layer with entities as nodes: `co_mention` = two e
 D11 A community's entities are the ones a Dunning G2 against the whole corpus marks as over-represented in it, stored beside (not inside) its Dunning words.
 D14 Community term records retain each derived Dunning G2 score, so query-time community reweighting uses the measured lexical association rather than a presence flag.
 D15 `--refresh-terms` updates only the live build's term JSON from the section renderer artifact; it does not rebuild vectors, edges, summaries, or communities.
+D16 Hybrid term clouds (spec `.spec/specs/hybrid-term-clouds` R1-R3): `sect_entity_sense` stores build-scoped ModernBERT-base `span_mean_top4` (768d) sense prototypes per entity (`FOREIGN KEY` to `sect_entity`); `sect_entity_edge` stores `ppmi_2nd` and `cloud_wot` beside `co_mention` using the `kind` column, replacing one `kind` atomically without touching others; `copy_entities_between_builds` fails closed unless `(ord, doc_id, section_idx, text)` matches 100%.
 D5  A neighbour is ranked by edge WEIGHT (mean z over the spaces that saw the pair, plus the edge floor), the significance the map's communities were built from; the weight is returned, not hidden.
 """
 from __future__ import annotations
@@ -120,6 +121,11 @@ DDL = [
         build_id bigint NOT NULL REFERENCES sect_build ON DELETE CASCADE, a int NOT NULL, b int NOT NULL, kind text NOT NULL, n_shared int NOT NULL, npmi real NOT NULL,
         PRIMARY KEY (build_id, a, b, kind), CONSTRAINT sect_entity_edge_canonical CHECK (a < b))""",
     "CREATE INDEX IF NOT EXISTS sect_entity_edge_b ON sect_entity_edge (build_id, b)",
+    """CREATE TABLE IF NOT EXISTS sect_entity_sense (
+        build_id bigint NOT NULL REFERENCES sect_build ON DELETE CASCADE, ent_id int NOT NULL, sense_id smallint NOT NULL,
+        weight real NOT NULL, n_occ int NOT NULL, exemplar_ords int[] NOT NULL, emb vector(768) NOT NULL,
+        PRIMARY KEY (build_id, ent_id, sense_id),
+        FOREIGN KEY (build_id, ent_id) REFERENCES sect_entity (build_id, ent_id) ON DELETE CASCADE)""",
 ]
 
 
@@ -581,6 +587,200 @@ def entity_edges(conn, build: int, min_shared: int = 5, max_df: int = 2000) -> i
                         JOIN sect_entity ea ON ea.build_id = %s AND ea.ent_id = q.a JOIN sect_entity eb ON eb.build_id = %s AND eb.ent_id = q.b) p
                WHERE p.npmi > 0""", (build, N, N, max_df, max_df, build, min_shared, N, build, build))
     return conn.execute("SELECT count(*) FROM sect_entity_edge WHERE build_id = %s AND kind = 'co_mention'", (build,)).fetchone()[0]
+
+
+def _parse_vec(value) -> np.ndarray:
+    """Parse a pgvector text literal (or sequence) into a 1-D float32 numpy array."""
+    if isinstance(value, np.ndarray):
+        return value.astype(np.float32, copy=False)
+    if isinstance(value, (list, tuple)):
+        return np.asarray(value, dtype=np.float32)
+    s = str(value).strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    if not s:
+        return np.zeros(0, dtype=np.float32)
+    return np.fromstring(s, sep=",", dtype=np.float32)
+
+
+def copy_entities_between_builds(conn, src_build: int, dst_build: int) -> tuple[int, int, int]:
+    """D16. Copy sect_entity and sect_mention from src_build to dst_build iff sect_node texts match 100%.
+
+    Recomputes sect_community.entities on dst_build. Raises RuntimeError on any count or text mismatch.
+    """
+    src_n = conn.execute("SELECT count(*) FROM sect_node WHERE build_id = %s", (src_build,)).fetchone()[0]
+    dst_n = conn.execute("SELECT count(*) FROM sect_node WHERE build_id = %s", (dst_build,)).fetchone()[0]
+    if src_n == 0 or src_n != dst_n:
+        raise RuntimeError(f"cannot copy entities: node count mismatch src_build={src_build} ({src_n}) vs dst_build={dst_build} ({dst_n})")
+    matched = conn.execute(
+        """SELECT count(*) FROM sect_node a
+           JOIN sect_node b ON a.ord = b.ord AND a.doc_id = b.doc_id AND a.section_idx = b.section_idx AND a.text = b.text
+           WHERE a.build_id = %s AND b.build_id = %s""",
+        (src_build, dst_build),
+    ).fetchone()[0]
+    if matched != src_n:
+        raise RuntimeError(
+            f"cannot copy entities: sect_node text/key mismatch src_build={src_build} vs dst_build={dst_build} ({matched}/{src_n} matched)"
+        )
+    with conn.transaction():
+        ensure_schema(conn)
+        conn.execute("DELETE FROM sect_entity_sense WHERE build_id = %s", (dst_build,))
+        conn.execute("DELETE FROM sect_mention WHERE build_id = %s", (dst_build,))
+        conn.execute("DELETE FROM sect_entity WHERE build_id = %s", (dst_build,))
+        conn.execute(
+            "INSERT INTO sect_entity (build_id, ent_id, surface, n, df) "
+            "SELECT %s, ent_id, surface, n, df FROM sect_entity WHERE build_id = %s",
+            (dst_build, src_build),
+        )
+        conn.execute(
+            "INSERT INTO sect_mention (build_id, ord, ent_id, cnt) "
+            "SELECT %s, ord, ent_id, cnt FROM sect_mention WHERE build_id = %s",
+            (dst_build, src_build),
+        )
+        n_ent = conn.execute("SELECT count(*) FROM sect_entity WHERE build_id = %s", (dst_build,)).fetchone()[0]
+        n_ment = conn.execute("SELECT count(*) FROM sect_mention WHERE build_id = %s", (dst_build,)).fetchone()[0]
+    n_comm = community_entities(conn, dst_build)
+    return int(n_ent), int(n_ment), int(n_comm)
+
+
+def persist_entity_edges_kind(conn, build: int, kind: str, edges: list[tuple[int, int, int, float]]) -> int:
+    """D16. Atomically replace all sect_entity_edge rows of one `kind` without touching other kinds.
+
+    `edges` holds `(a, b, n_shared, score)` tuples; canonicalizes `(min(a, b), max(a, b))`, skips self-loops,
+    and deduplicates keeping the strongest score.
+    """
+    if not isinstance(kind, str) or not kind.strip():
+        raise ValueError("edge kind must be a non-empty string")
+    dedup: dict[tuple[int, int], tuple[int, float]] = {}
+    for a, b, n_shared, score in edges:
+        ia, ib = int(a), int(b)
+        if ia == ib:
+            continue
+        if ia > ib:
+            ia, ib = ib, ia
+        val = float(score)
+        if not math.isfinite(val):
+            raise ValueError(f"non-finite score for edge ({ia}, {ib}, {kind!r})")
+        prev = dedup.get((ia, ib))
+        if prev is None or val > prev[1]:
+            dedup[(ia, ib)] = (int(n_shared), val)
+    with conn.transaction():
+        ensure_schema(conn)
+        conn.execute("DELETE FROM sect_entity_edge WHERE build_id = %s AND kind = %s", (build, kind))
+        if dedup:
+            with conn.cursor() as cur:
+                with cur.copy("COPY sect_entity_edge (build_id, a, b, kind, n_shared, npmi) FROM STDIN") as cp:
+                    for (ia, ib), (ns, sc) in sorted(dedup.items()):
+                        cp.write_row((int(build), ia, ib, kind, ns, sc))
+    return len(dedup)
+
+
+def persist_entity_senses(
+    conn,
+    build: int,
+    senses: list[tuple[int, int, float, int, list[int], np.ndarray]],
+    corpus_mean: np.ndarray | None = None,
+) -> int:
+    """D16. Atomically replace sect_entity_sense rows for `build` and optionally save params.term_cloud_mean.
+
+    `senses` holds `(ent_id, sense_id, weight, n_occ, exemplar_ords, emb_768)`.
+    """
+    with conn.transaction():
+        ensure_schema(conn)
+        conn.execute("DELETE FROM sect_entity_sense WHERE build_id = %s", (build,))
+        for ent_id, sense_id, weight, n_occ, exemplar_ords, emb in senses:
+            arr = np.asarray(emb, dtype=np.float32)
+            assert arr.shape == (768,), f"expected 768d sense vector, got {arr.shape}"
+            conn.execute(
+                """INSERT INTO sect_entity_sense (build_id, ent_id, sense_id, weight, n_occ, exemplar_ords, emb)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s::vector)""",
+                (int(build), int(ent_id), int(sense_id), float(weight), int(n_occ), [int(o) for o in exemplar_ords], vec(arr)),
+            )
+        if corpus_mean is not None:
+            cm = np.asarray(corpus_mean, dtype=np.float32)
+            assert cm.shape == (768,), f"expected 768d corpus mean, got {cm.shape}"
+            conn.execute(
+                "UPDATE sect_build SET params = jsonb_set(params, '{term_cloud_mean}', %s::jsonb) WHERE build_id = %s",
+                (json.dumps([round(float(x), 7) for x in cm]), int(build)),
+            )
+    return len(senses)
+
+
+def entity_inventory(conn, build: int, max_df: int = 2500) -> list[tuple[int, str, int]]:
+    """D16. Return [(ent_id, surface, df)] for `build` filtered by `df <= max_df`."""
+    return [
+        (int(eid), str(surf), int(df))
+        for eid, surf, df in conn.execute(
+            "SELECT ent_id, surface, df FROM sect_entity WHERE build_id = %s AND df <= %s ORDER BY ent_id",
+            (build, int(max_df)),
+        ).fetchall()
+    ]
+
+
+def entity_neighbors(
+    conn,
+    build: int,
+    ent_ids: list[int],
+    kinds: tuple[str, ...] = ("ppmi_2nd",),
+    top_k: int = 5,
+    min_score: float = 0.20,
+) -> dict[int, list[dict]]:
+    """D16. Undirected top-k entity neighbors across `kinds` with `npmi >= min_score`."""
+    ids = sorted({int(x) for x in ent_ids})
+    if not ids or not kinds or top_k <= 0:
+        return {}
+    rows = conn.execute(
+        """WITH raw AS (
+               SELECT e.a AS src, e.b AS dst, e.kind, e.n_shared, e.npmi AS score
+               FROM sect_entity_edge e
+               WHERE e.build_id = %s AND e.kind = ANY(%s) AND e.a = ANY(%s) AND e.npmi >= %s
+               UNION ALL
+               SELECT e.b AS src, e.a AS dst, e.kind, e.n_shared, e.npmi AS score
+               FROM sect_entity_edge e
+               WHERE e.build_id = %s AND e.kind = ANY(%s) AND e.b = ANY(%s) AND e.npmi >= %s
+           )
+           SELECT r.src, r.dst, se.surface, r.kind, r.n_shared, r.score
+           FROM raw r
+           JOIN sect_entity se ON se.build_id = %s AND se.ent_id = r.dst
+           ORDER BY r.src, r.score DESC, r.dst""",
+        (build, list(kinds), ids, float(min_score), build, list(kinds), ids, float(min_score), build),
+    ).fetchall()
+    out: dict[int, list[dict]] = {eid: [] for eid in ids}
+    for src, dst, surface, kind, n_shared, score in rows:
+        bucket = out.setdefault(int(src), [])
+        if len(bucket) < top_k:
+            bucket.append({
+                "ent_id": int(dst),
+                "surface": str(surface),
+                "kind": str(kind),
+                "n_shared": int(n_shared),
+                "score": float(score),
+            })
+    return out
+
+
+def entity_senses(conn, build: int, ent_ids: list[int]) -> dict[int, list[dict]]:
+    """D16. Return {ent_id: [{sense_id, weight, n_occ, exemplar_ords, emb}]} ordered by sense_id."""
+    ids = sorted({int(x) for x in ent_ids})
+    if not ids:
+        return {}
+    rows = conn.execute(
+        """SELECT ent_id, sense_id, weight, n_occ, exemplar_ords, emb::text
+           FROM sect_entity_sense
+           WHERE build_id = %s AND ent_id = ANY(%s)
+           ORDER BY ent_id, sense_id""",
+        (build, ids),
+    ).fetchall()
+    out: dict[int, list[dict]] = {eid: [] for eid in ids}
+    for ent_id, sense_id, weight, n_occ, exemplar_ords, emb_text in rows:
+        out.setdefault(int(ent_id), []).append({
+            "sense_id": int(sense_id),
+            "weight": float(weight),
+            "n_occ": int(n_occ),
+            "exemplar_ords": [int(o) for o in (exemplar_ords or [])],
+            "emb": _parse_vec(emb_text),
+        })
+    return out
 
 
 def community_entities(conn, build: int, top: int = 8, min_in: int = 3) -> int:
